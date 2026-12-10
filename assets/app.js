@@ -3,6 +3,7 @@
   'use strict';
 
   var AAD = new TextEncoder().encode('my-planning-board:v1');
+  var CAL_AAD = new TextEncoder().encode('my-planning-board:cal:v1');
   var LS_KEY = 'piltong.planning.state.v3';
   var errors = (window.__appErrors = window.__appErrors || []);
   window.addEventListener('error', function (e) { errors.push(String(e.message || e.error)); });
@@ -51,7 +52,7 @@
   }
 
   /* ───────────── crypto + state ───────────── */
-  var PLAN = null, KEY = null, STATE = null, SAVE_T = null;
+  var PLAN = null, KEY = null, STATE = null, SAVE_T = null, CALDATA = null;
 
   function deriveKey(pw, salt, iter) {
     return crypto.subtle.importKey('raw', new TextEncoder().encode(pw.normalize('NFC')), 'PBKDF2', false, ['deriveKey'])
@@ -73,6 +74,20 @@
     });
   }
 
+  /* Calendar payload (assets/cal.js) is encrypted with the same PIN and key. */
+  function openCalendar(key) {
+    if (!window.CAL || !window.CAL.ct) return Promise.resolve(null);
+    try {
+      return crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: b64d(window.CAL.iv), additionalData: CAL_AAD }, key, b64d(window.CAL.ct)
+      ).then(function (pt) {
+        return JSON.parse(new TextDecoder().decode(pt));
+      }).catch(function () { return null; });
+    } catch (e) {
+      return Promise.resolve(null);
+    }
+  }
+
   function freshState() {
     return {
       v: 3,
@@ -84,6 +99,7 @@
       perf: { done: {}, text: {}, extra: {}, hidden: {} },
       customGoals: [],
       lifeLinks: {},
+      life: null,
       updatedAt: null
     };
   }
@@ -122,6 +138,7 @@
     s.perf.hidden = s.perf.hidden || {};
     s.customGoals = Array.isArray(s.customGoals) ? s.customGoals : [];
     s.lifeLinks = s.lifeLinks || {};
+    s.life = seedLifeIfNeeded(s.life);
     s.northStar = typeof s.northStar === 'string' ? s.northStar : '';
     return s;
   }
@@ -400,17 +417,117 @@
   }
   function goalParentLabel(g) {
     var out = '';
-    PLAN.life.decades.forEach(function (d) {
-      d.rows.forEach(function (r, ri) {
-        r.items.forEach(function (t, ii) {
-          var id = lifeItemId(d, ri, ii);
-          if (lifeLinksFor(id).indexOf(g.id) >= 0 && !out) out = d.title + ' · ' + t;
-        });
-      });
+    lifeEachItem(function (it, r, d) {
+      if (!out && lifeLinksFor(it.id).indexOf(g.id) >= 0) out = d.title + ' · ' + it.text;
     });
     return out;
   }
   function currentMonthKey() { var n = new Date(); return n.getFullYear() + '-' + pad(n.getMonth() + 1); }
+
+  /* ───────────── domain: life roadmap (editable) ─────────────
+     PLAN.life.decades 는 처음 한 번만 STATE.life.decades 로 옮겨 심고(seed),
+     그 뒤로는 STATE 안의 나무가 원본입니다. 기본 항목은 lifeItemId(d, ri, ii)
+     그대로의 ID를 가지므로 예전에 저장된 lifeLinks 와 그대로 맞물립니다. */
+  function lifeGhost(title) { var m = String(title || '').match(/\d+/); return m ? m[0] : ''; }
+
+  function seedLifeIfNeeded(prev) {
+    prev = (prev && typeof prev === 'object') ? prev : {};
+    var trash = Array.isArray(prev.trash) ? prev.trash : [];
+    if (prev.seeded && Array.isArray(prev.decades)) { prev.trash = trash; return prev; }
+    var src = (PLAN && PLAN.life && PLAN.life.decades) || [];
+    var decades = src.map(function (d, di) {
+      var id = d.id || ('d' + (di + 1) * 10);
+      return {
+        id: id, title: d.title || '', range: d.range || '', head: d.head || '', base: true,
+        rows: (d.rows || []).map(function (r, ri) {
+          return {
+            label: r.label || '',
+            items: (r.items || []).map(function (text, ii) {
+              return { id: lifeItemId({ id: id }, ri, ii), text: String(text) };
+            })
+          };
+        })
+      };
+    });
+    return { seeded: true, decades: decades, trash: trash };
+  }
+
+  function lifeData() {
+    var L = seedLifeIfNeeded(STATE.life);
+    STATE.life = L;
+    if (!Array.isArray(L.decades)) L.decades = [];
+    if (!Array.isArray(L.trash)) L.trash = [];
+    L.decades.forEach(function (d) {
+      if (!d.id) d.id = 'ld' + uid();
+      if (!Array.isArray(d.rows)) d.rows = [];
+      if (typeof d.title !== 'string') d.title = '';
+      if (typeof d.range !== 'string') d.range = '';
+      if (typeof d.head !== 'string') d.head = '';
+      d.rows.forEach(function (r) {
+        if (typeof r.label !== 'string') r.label = '';
+        if (!Array.isArray(r.items)) r.items = [];
+        r.items.forEach(function (it) {
+          if (!it.id) it.id = 'li' + uid();
+          if (typeof it.text !== 'string') it.text = '';
+        });
+      });
+    });
+    return L;
+  }
+  function lifeDecades() { return lifeData().decades; }
+  function lifeDecadeById(id) {
+    var list = lifeDecades();
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+  function lifeEachItem(fn) {
+    lifeDecades().forEach(function (d) {
+      d.rows.forEach(function (r) { r.items.forEach(function (it) { fn(it, r, d); }); });
+    });
+  }
+  function lifeFindItem(id) {
+    var hit = null;
+    lifeEachItem(function (it, r, d) { if (!hit && it.id === id) hit = { item: it, row: r, decade: d }; });
+    return hit;
+  }
+  function lifeStats() {
+    var total = 0, linked = 0;
+    lifeEachItem(function (it) { total++; if (lifeLinksFor(it.id).length) linked++; });
+    return { total: total, linked: linked };
+  }
+
+  /* 지금 어느 연령대인지 — 기간("2019 ~ 2028")에 올해가 드는 카드를 고릅니다. */
+  function lifeCurrentDecadeId() {
+    var list = lifeDecades();
+    if (!list.length) return 'all';
+    var y = new Date().getFullYear();
+    for (var i = 0; i < list.length; i++) {
+      var m = String(list[i].range || '').match(/(\d{4})\s*[~\-–]\s*(\d{4})/);
+      if (m && y >= Number(m[1]) && y <= Number(m[2])) return list[i].id;
+    }
+    return list[0].id;
+  }
+  function lifeSelected() {
+    var L = lifeData();
+    var sel = view.lifeSel || L.sel || lifeCurrentDecadeId();
+    if (sel !== 'all' && !lifeDecadeById(sel)) sel = lifeCurrentDecadeId();
+    return sel;
+  }
+  function lifePillHTML() {
+    var decs = lifeDecades();
+    var sel = lifeSelected();
+    var pill = function (id, label, extra) {
+      return '<button class="lifetab' + (id === sel ? ' on' : '') + (extra ? ' ' + extra : '') +
+        '" data-act="life-pick" data-dec="' + esc(id) + '" role="tab" aria-selected="' + (id === sel) + '">' + esc(label) + '</button>';
+    };
+    return [
+      '<div class="lifetabs" role="tablist" aria-label="연령대 선택">',
+      decs.map(function (d) { return pill(d.id, d.title || '연령대'); }).join(''),
+      pill('all', '전체'),
+      '<button class="lifetab add" data-act="life-dec-add" title="새 연령대 추가">＋ 연령대</button>',
+      '</div>'
+    ].join('');
+  }
 
   /* ───────────── domain: life links ───────────── */
   function lifeItemId(d, ri, ii) { return d.id + ':' + ri + ':' + ii; }
@@ -468,6 +585,114 @@
     return t;
   }
 
+  /* ───────────── domain: Google Calendar (synced) ───────────── */
+  function calEvents() { return (CALDATA && Array.isArray(CALDATA.events)) ? CALDATA.events : []; }
+  function calOnDate(key) {
+    return calEvents().filter(function (e) {
+      return e.start <= key && key < (e.end || e.start);
+    }).sort(function (a, b) {
+      var at = a.startTime || '', bt = b.startTime || '';
+      if (at === bt) return 0;
+      return at < bt ? -1 : 1;
+    });
+  }
+  function calAreaInfo(id) {
+    var list = PLAN.yearly.areas || [];
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+  function calTimeText(e) {
+    if (e.allDay || !e.startTime) return '종일';
+    return e.startTime + (e.endTime ? '~' + e.endTime : '');
+  }
+  function calTaskText(e) { return (e.startTime ? e.startTime + ' ' : '') + e.title; }
+  function calTaskAdded(e, dayKey) {
+    var dd = STATE.days[dayKey];
+    if (!dd || !dd.tasks) return false;
+    var tx = calTaskText(e);
+    return dd.tasks.some(function (x) { return x.text === tx; });
+  }
+  function calSyncedLabel() {
+    if (!CALDATA || !CALDATA.generatedAt) return '구글 캘린더';
+    return '동기화 ' + String(CALDATA.generatedAt).slice(5, 10).replace('-', '.') + ' · ' + calEvents().length + '건';
+  }
+  function calRowHTML(e, dayKey) {
+    var a = calAreaInfo(e.area);
+    var added = calTaskAdded(e, dayKey);
+    return [
+      '<div class="cal-row' + (e.allDay ? ' allday' : '') + '">',
+      '  <span class="ct">' + esc(calTimeText(e)) + '</span>',
+      '  <span class="cn">' + esc(e.title) + (e.place ? '<em>' + esc(e.place) + '</em>' : '') + '</span>',
+      '  <span class="cbadge"' + (a ? ' title="' + esc(a.name) + '"' : '') + '>' +
+        esc((a ? (a.icon ? a.icon + ' ' : '') : '') + (a ? String(a.name).split(' / ')[0] : '일정')) + '</span>',
+      '  <button class="cadd no-print' + (added ? ' on' : '') + '" data-act="cal-to-task" data-ev="' + esc(e.id) + '" data-date="' + dayKey + '"' +
+        (added ? ' disabled' : '') + ' title="' + (added ? '이미 그 날 할 일에 있습니다' : '그 날 할 일에 담기') + '">' + (added ? '✓' : '＋') + '</button>',
+      '</div>'
+    ].join('');
+  }
+  function calListHTML(list, dayKey) {
+    return '<div class="cal-list">' + list.map(function (e) { return calRowHTML(e, dayKey); }).join('') + '</div>';
+  }
+  function calDaySectionHTML(dayKey) {
+    if (!calEvents().length) return '';
+    var list = calOnDate(dayKey);
+    return '<div class="field cal-field"><div class="label"><span>📅 구글 캘린더</span> <span class="hint">' + esc(calSyncedLabel()) + '</span></div>' +
+      (list.length ? calListHTML(list, dayKey) : '<p class="empty">이 날은 캘린더 일정이 없습니다.</p>') +
+      '</div>';
+  }
+  function calRangeHTML(from, to) {
+    if (!calEvents().length) return '';
+    var rows = [];
+    var d = new Date(from.getFullYear(), from.getMonth(), from.getDate());
+    while (d <= to) {
+      var dk = dateKey(d), list = calOnDate(dk);
+      if (list.length) {
+        rows.push('<div class="cal-day"><div class="cd-head' + (dk === dateKey(new Date()) ? ' today' : '') + '">' +
+          (d.getMonth() + 1) + '/' + d.getDate() + ' ' + WD[d.getDay()] + '</div>' + calListHTML(list, dk) + '</div>');
+      }
+      d = addDays(d, 1);
+    }
+    return rows.join('');
+  }
+  function calOnMonth(key) {
+    return calEvents().filter(function (e) { return e.start.slice(0, 7) === key || (e.start < key + '-32' && (e.end || e.start) > key + '-01'); });
+  }
+  function calWeekHTML(ws) {
+    if (!calEvents().length) return '';
+    var body = calRangeHTML(ws, addDays(ws, 6));
+    return [
+      '<div class="card cal-card" style="margin-top:14px">',
+      '  <div class="sec-head"><h2>📅 이 주의 일정</h2><span class="aside">' + esc(calSyncedLabel()) + '</span></div>',
+      body || '  <p class="empty">이 주에는 캘린더 일정이 없습니다.</p>',
+      '</div>'
+    ].join('\n');
+  }
+  function calMonthHTML(key) {
+    if (!calEvents().length) return '';
+    var y = Number(key.slice(0, 4)), m = Number(key.slice(5, 7));
+    var body = calRangeHTML(new Date(y, m - 1, 1), new Date(y, m, 0));
+    var n = calOnMonth(key).length;
+    return [
+      '<div class="card cal-card" style="margin-top:14px">',
+      '  <details class="cal-fold" open>',
+      '    <summary><span>📅 ' + m + '월 일정 (' + n + ')</span><span class="aside">' + esc(calSyncedLabel()) + '</span></summary>',
+      body || '  <p class="empty">이 달에는 캘린더 일정이 없습니다.</p>',
+      '  </details>',
+      '</div>'
+    ].join('\n');
+  }
+  function calAddTask(evId, dayKey) {
+    var ev = null;
+    calEvents().forEach(function (e) { if (!ev && e.id === evId) ev = e; });
+    if (!ev) return;
+    var dd = dayData(dayKey);
+    var text = calTaskText(ev);
+    if (dd.tasks.some(function (t) { return t.text === text; })) { toast('이미 그 날 할 일에 있습니다'); return; }
+    dd.tasks.push({ id: 't' + uid(), text: text, done: false, from: 'cal' });
+    saveState(); refreshPerf();
+    toast('그 날 할 일에 담았습니다');
+  }
+
   /* ───────────── view state + shell ───────────── */
   var TABS = [
     { id: 'yearly', label: '📅 2027 올해 플랜', short: '📅 플랜' },
@@ -476,16 +701,17 @@
     { id: 'decl', label: '📜 나의 선언문', short: '📜 선언문' },
     { id: 'roi', label: '📈 나의 ROI 지표', short: '📈 ROI' }
   ];
-  var view = { tab: 'yearly', sub: 'year', year: 0, monthKey: '', weekStart: null, day: null, stampWeek: null, finMonth: '' };
+  var view = { tab: 'yearly', sub: 'day', year: 0, monthKey: '', weekStart: null, day: null, stampWeek: null, finMonth: '', lifeEdit: null, lifeSel: null };
 
   function initView() {
     var today = new Date();
     var y = PLAN.yearly.year;
     if (STATE.years.indexOf(today.getFullYear()) >= 0) y = today.getFullYear();
     view.year = y;
-    view.monthKey = y + '-' + pad(y === today.getFullYear() ? today.getMonth() + 1 : 1);
-    view.weekStart = y === today.getFullYear() ? mondayOf(today) : mondayOf(new Date(y, 0, 1));
-    view.day = y === today.getFullYear() ? new Date(today.getFullYear(), today.getMonth(), today.getDate()) : new Date(y, 0, 1);
+    // 일간·주간·월간은 연간 계획 연도와 별개로 오늘 날짜에서 시작합니다.
+    view.monthKey = today.getFullYear() + '-' + pad(today.getMonth() + 1);
+    view.weekStart = mondayOf(today);
+    view.day = new Date(today.getFullYear(), today.getMonth(), today.getDate());
     view.finMonth = currentMonthKey();
   }
 
@@ -643,7 +869,7 @@
       '</div>',
       '</div>',
       '<div class="subtabs" id="subtabs" role="tablist">',
-      ['year:연간', 'month:월간', 'week:주간', 'day:일간'].map(function (s) {
+      ['day:일간', 'week:주간', 'month:월간', 'year:연간'].map(function (s) {
         var parts = s.split(':');
         return '<button class="subtab" role="tab" data-sub="' + parts[0] + '" aria-selected="false">' + parts[1] + '</button>';
       }).join(''),
@@ -668,6 +894,8 @@
     $$('#panel-yearly .view').forEach(function (v) { v.classList.toggle('active', v.id === 'view-' + sub); });
     var hw = $('#heroWrap');
     if (hw) hw.style.display = sub === 'year' ? '' : 'none';
+    var yb = $('#panel-yearly .year-bar');
+    if (yb) yb.style.display = sub === 'year' ? '' : 'none';
     renderYearView();
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }
@@ -921,9 +1149,9 @@
 
     $('#view-month').innerHTML = [
       '<div class="picker">',
-      '  <button class="navbtn" data-act="year-prev" aria-label="지난해">‹</button>',
+      '  <button class="navbtn" data-act="month-prev" aria-label="지난달">‹</button>',
       '  <div class="cur">' + y + '년<small>월간 계획</small></div>',
-      '  <button class="navbtn" data-act="year-next" aria-label="다음해">›</button>',
+      '  <button class="navbtn" data-act="month-next" aria-label="다음달">›</button>',
       '  <button class="today" data-act="month-this">이번 달</button>',
       '</div>',
       '<div class="months">' + months.join('') + '</div>',
@@ -939,6 +1167,7 @@
       '  <div class="field"><div class="label">이 달의 메모</div><textarea class="memo-area" data-act="month-memo" placeholder="이 달의 흐름, 결정한 것, 남은 것">' + esc(d.memo) + '</textarea></div>',
       '  <details class="plan-pick"><summary>플랜 항목에서 가져오기</summary><div class="groups">' + goalChips + groups + '</div></details>',
       '</div>',
+      calMonthHTML(key),
       monthPerfHTML(key)
     ].join('\n');
   }
@@ -989,6 +1218,7 @@
       '  <div class="panel-head"><h2>이 주의 핵심 3가지</h2><span class="sub">' + fmtMD(ws) + ' ~ ' + fmtMD(we) + '</span></div>',
       '  <div class="core3">' + cores + '</div>',
       '</div>',
+      calWeekHTML(ws),
       '<div class="card" style="margin-top:14px">',
       '  <div class="sec-head"><h2>주 1회 명상·심리 셀프 점검</h2><span class="aside">' + (w.check.done ? '이 주 완료' : '아직 남음') + '</span></div>',
       '  <label class="check ' + (w.check.done ? 'done' : '') + '"><input type="checkbox" data-act="week-check" ' + (w.check.done ? 'checked' : '') + '><span>이번 주 점검을 마쳤습니다 · 15분</span></label>',
@@ -1049,6 +1279,7 @@
       '<div class="day-grid">',
       '  <div class="card">',
       '    <div class="panel-head"><h2>' + fmtDate(d) + '</h2></div>',
+      calDaySectionHTML(key),
       '    <div class="field"><div class="label">오늘 할 일</div><div class="list" id="dayList">' + tasks + '</div>',
       '      <div class="add-row"><input type="text" id="dayAdd" placeholder="할 일을 적고 Enter"><button class="btn" data-act="task-add">추가</button></div>',
       '    </div>',
@@ -1063,13 +1294,9 @@
   function lifeOverall() {
     if (!PLAN.life) return null;
     var rates = [];
-    PLAN.life.decades.forEach(function (d) {
-      d.rows.forEach(function (r, ri) {
-        r.items.forEach(function (t, ii) {
-          var rt = lifeItemRate(lifeItemId(d, ri, ii));
-          if (rt !== null) rates.push(rt);
-        });
-      });
+    lifeEachItem(function (it) {
+      var rt = lifeItemRate(it.id);
+      if (rt !== null) rates.push(rt);
     });
     return avg(rates);
   }
@@ -1096,43 +1323,117 @@
     return { y: y, w: w, life: life, overall: overall };
   }
 
+  function lifeRowHTML(d, ri) {
+    var r = d.rows[ri];
+    var editing = view.lifeEdit === d.id;
+    var body = r.items.length ? r.items.map(function (it) {
+      var rate = lifeItemRate(it.id);
+      return [
+        '<div class="li">',
+        '  <span class="t" contenteditable="true" spellcheck="false" data-act="life-item-text" data-id="' + esc(it.id) + '">' + esc(it.text) + '</span>',
+        rate !== null
+          ? '  <span class="lr"><i style="width:' + rate + '%"></i></span><b class="lp">' + rate + '%</b>'
+          : '  <button class="ladd" data-act="life-goal" data-item="' + esc(it.id) + '" title="2027 목표로 연결">＋ 목표</button>',
+        '  <button class="lidel no-print" data-act="life-item-del" data-dec="' + esc(d.id) + '" data-id="' + esc(it.id) + '" aria-label="항목 삭제" title="항목 삭제">×</button>',
+        '</div>'
+      ].join('');
+    }).join('') : '<p class="lrow-empty">아직 항목이 없습니다.</p>';
+
+    return [
+      '<div class="tl-row">',
+      '  <div class="l"><span contenteditable="true" spellcheck="false" data-act="life-row-label" data-dec="' + esc(d.id) + '" data-row="' + ri + '">' + esc(r.label || '영역') + '</span>' +
+        (editing ? '<button class="lrow-del no-print" data-act="life-row-del" data-dec="' + esc(d.id) + '" data-row="' + ri + '" aria-label="영역 삭제" title="영역 삭제">×</button>' : '') + '</div>',
+      '  <div class="items">',
+      body,
+      '    <button class="lrow-add no-print" data-act="life-item-add" data-dec="' + esc(d.id) + '" data-row="' + ri + '" title="이 영역에 항목 추가">＋ 항목</button>',
+      '  </div>',
+      '</div>'
+    ].join('\n');
+  }
+
+  function lifeDecadeEditHTML(d) {
+    return [
+      '<div class="ldec-edit-box no-print">',
+      '  <div class="leb-grid">',
+      '    <label>연령대<input type="text" data-act="life-dec-title" data-dec="' + esc(d.id) + '" value="' + esc(d.title) + '" placeholder="예: 90대"></label>',
+      '    <label>기간<input type="text" data-act="life-dec-range" data-dec="' + esc(d.id) + '" value="' + esc(d.range) + '" placeholder="예: 2059 ~ 2068"></label>',
+      '    <label class="wide">부제<input type="text" data-act="life-dec-head" data-dec="' + esc(d.id) + '" value="' + esc(d.head) + '" placeholder="이 시기를 한 줄로"></label>',
+      '  </div>',
+      '  <div class="leb-foot">',
+      '    <button class="dadd" data-act="life-row-add" data-dec="' + esc(d.id) + '">＋ 영역 추가</button>',
+      '    <button class="leb-del" data-act="life-dec-del" data-dec="' + esc(d.id) + '">연령대 삭제</button>',
+      '    <button class="leb-done" data-act="life-dec-edit" data-dec="' + esc(d.id) + '">완료</button>',
+      '  </div>',
+      '</div>'
+    ].join('\n');
+  }
+
+  function lifeTrashHTML() {
+    var tr = lifeData().trash;
+    if (!tr.length) return '';
+    var k = { item: 'life-item-restore', row: 'life-row-restore', decade: 'life-dec-restore' };
+    function btn(x, label) {
+      return '<button data-act="' + k[x.kind] + '" data-tid="' + esc(x.tid) + '">' + esc(label) + ' ↩</button>';
+    }
+    function group(kind, label, text) {
+      var list = tr.filter(function (x) { return x.kind === kind; });
+      if (!list.length) return '';
+      return '<p class="lt-label">' + label + '</p>' +
+        list.map(function (x) { return btn(x, text(x)); }).join('');
+    }
+    return [
+      '<details class="lifetrash no-print">',
+      '  <summary>삭제한 항목 복원 (' + tr.length + ')</summary>',
+      '  <div class="lt-body">',
+      group('item', '항목', function (x) { return x.item.text + (x.decadeTitle ? ' · ' + x.decadeTitle : ''); }),
+      group('row', '영역', function (x) { return (x.row.label || '영역') + (x.decadeTitle ? ' · ' + x.decadeTitle : ''); }),
+      group('decade', '연령대', function (x) { return x.decade.title || '연령대'; }),
+      '  </div>',
+      '</details>'
+    ].join('\n');
+  }
+
+  function focusLifeItem(id) {
+    var node = $('#panel-life [data-act="life-item-text"][data-id="' + id + '"]');
+    if (!node) return;
+    node.focus();
+    var range = document.createRange();
+    range.selectNodeContents(node);
+    var sel = window.getSelection();
+    sel.removeAllRanges(); sel.addRange(range);
+  }
+
   function renderLife() {
     refreshHeader();
     var v = PLAN.life.vision;
+    var decs = lifeDecades();
+    var sel = lifeSelected();
+    var shown = sel === 'all' ? decs : decs.filter(function (d) { return d.id === sel; });
     var html = [
       '<div class="sec-head"><h2>인생 로드맵</h2><span class="aside">10년 → 연간 → 월간 → 주간</span></div>',
-      '<p class="lead" style="margin-bottom:14px">10년 계획의 항목은 2027 목표와 연결되어 있습니다. 아래 진행률은 이번 달 주간 To-Do 수행률이 그대로 올라온 값입니다.</p>',
-      '<div class="vision">',
-      '  <div class="vbox"><h4>VISION · 오늘의 사명</h4><ul>' + v.now.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>',
-      '  <div class="vbox"><h4>MISSION · 인생의 큰 그림</h4><ul>' + v.big.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>',
-      '</div>',
-      '<ol class="timeline">'
+      lifePillHTML(),
+      '<p class="lead" style="margin:12px 0 14px">연령대를 골라 한 장씩 봅니다. 항목 문구는 눌러서 고치고, ＋로 더하고 ×로 지웁니다. 지운 항목은 아래에서 되살릴 수 있습니다.</p>',
+      '<ol class="timeline' + (sel === 'all' ? '' : ' single') + '">'
     ].join('\n');
 
-    PLAN.life.decades.forEach(function (d) {
+    shown.forEach(function (d) {
       var rates = [];
-      d.rows.forEach(function (r, ri) {
-        r.items.forEach(function (t, ii) { var rt = lifeItemRate(lifeItemId(d, ri, ii)); if (rt !== null) rates.push(rt); });
+      d.rows.forEach(function (r) {
+        r.items.forEach(function (it) { var rt = lifeItemRate(it.id); if (rt !== null) rates.push(rt); });
       });
       var dRate = avg(rates);
+      var editing = view.lifeEdit === d.id;
+      var ghost = lifeGhost(d.title);
       html += [
         '<li class="tl-item">',
-        '  <div class="tl-card"><div class="ghost">' + d.title.replace('대', '') + '</div>',
-        '    <div class="tl-head"><h3>' + esc(d.title) + '</h3><span class="range">' + esc(d.range) + '</span><span class="head">' + esc(d.head) + '</span></div>',
+        '  <div class="tl-card">',
+        ghost ? '    <div class="ghost">' + esc(ghost) + '</div>' : '',
+        '    <div class="tl-head"><h3>' + esc(d.title || '연령대') + '</h3><span class="range">' + esc(d.range) + '</span><span class="head">' + esc(d.head) + '</span>' +
+          '<button class="ldec-edit no-print" data-act="life-dec-edit" data-dec="' + esc(d.id) + '" aria-label="연령대 수정" title="연령대 수정">✎</button></div>',
         dRate !== null ? '    <div class="decade-rate"><span class="bar"><i style="width:' + dRate + '%"></i></span><span class="dr">연결 목표 수행률 ' + dRate + '%</span></div>' : '',
+        editing ? lifeDecadeEditHTML(d) : '',
         '    <div class="tl-rows">',
-        d.rows.map(function (r, ri) {
-          return '<div class="tl-row"><div class="l">' + esc(r.label) + '</div><div class="items">' +
-            r.items.map(function (t, ii) {
-              var id = lifeItemId(d, ri, ii);
-              var rate = lifeItemRate(id);
-              return '<div class="li"><span class="t">' + esc(t) + '</span>' +
-                (rate !== null
-                  ? '<span class="lr"><i style="width:' + rate + '%"></i></span><b class="lp">' + rate + '%</b>'
-                  : '<button class="ladd" data-act="life-goal" data-item="' + id + '" title="2027 목표로 연결">＋ 목표</button>') +
-                '</div>';
-            }).join('') + '</div></div>';
-        }).join(''),
+        d.rows.map(function (r, ri) { return lifeRowHTML(d, ri); }).join(''),
         '    </div>',
         '  </div>',
         '</li>'
@@ -1140,6 +1441,14 @@
     });
 
     html += '</ol>';
+    if (!shown.length) html += '<p class="empty" style="margin-left:2px">연령대가 없습니다. 위의 ＋ 연령대 버튼으로 더해 보세요.</p>';
+    html += lifeTrashHTML();
+    html += [
+      '<div class="vision" style="margin-top:20px">',
+      '  <div class="vbox"><h4>VISION · 오늘의 사명</h4><ul>' + v.now.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>',
+      '  <div class="vbox"><h4>MISSION · 인생의 큰 그림</h4><ul>' + v.big.map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + '</ul></div>',
+      '</div>'
+    ].join('\n');
     html += '<details class="half" style="margin-top:8px;border:0"><summary>지나온 30·40대 보기</summary><div class="card" style="margin-top:12px">' +
       PLAN.life.past.map(function (p) {
         return '<div class="tl-row" style="margin-bottom:12px"><div class="l">' + esc(p.title) + '</div><div class="items">' +
@@ -1486,16 +1795,11 @@
     var goals = allGoals();
     var links = {};
     var lifeTotal = 0, lifeLinked = 0;
-    PLAN.life.decades.forEach(function (d) {
-      d.rows.forEach(function (r, ri) {
-        r.items.forEach(function (t, ii) {
-          var id = lifeItemId(d, ri, ii);
-          lifeTotal++;
-          var ls = lifeLinksFor(id);
-          if (ls.length) lifeLinked++;
-          ls.forEach(function (g) { links[g] = true; });
-        });
-      });
+    lifeEachItem(function (it) {
+      var ls = lifeLinksFor(it.id);
+      lifeTotal++;
+      if (ls.length) lifeLinked++;
+      ls.forEach(function (g) { links[g] = true; });
     });
 
     var unlinked = goals.filter(function (g) { return !links[g.id]; });
@@ -1766,6 +2070,126 @@
     toast('이 달의 목표로 내려보냈습니다');
   }
 
+  /* ───────────── life editing actions ───────────── */
+  function lifeAddItem(decId, rowIdx) {
+    var d = lifeDecadeById(decId);
+    if (!d || !d.rows[rowIdx]) return;
+    var id = 'li' + uid();
+    d.rows[rowIdx].items.push({ id: id, text: '새 항목' });
+    saveState(); renderLife(); focusLifeItem(id);
+  }
+
+  function lifeDelItem(decId, itemId) {
+    var d = lifeDecadeById(decId);
+    if (!d) return;
+    var hit = null, row = null, idx = -1;
+    d.rows.forEach(function (r) {
+      r.items.forEach(function (it, i) {
+        if (!hit && it.id === itemId) { hit = it; row = r; idx = i; }
+      });
+    });
+    if (!hit) return;
+    row.items.splice(idx, 1);
+    lifeData().trash.push({
+      kind: 'item', tid: 'tr' + uid(), decadeId: d.id, decadeTitle: d.title,
+      rowLabel: row.label, index: idx, item: { id: hit.id, text: hit.text }
+    });
+    saveState(); renderLife();
+    toast('항목을 지웠습니다 · 아래에서 되살릴 수 있습니다');
+  }
+
+  function lifeRestoreItem(tid) {
+    var L = lifeData();
+    var idx = -1;
+    L.trash.forEach(function (x, i) { if (x.tid === tid) idx = i; });
+    if (idx < 0) return;
+    var tr = L.trash[idx];
+    var d = lifeDecadeById(tr.decadeId);
+    if (!d) { toast('연령대가 없어 되살리지 못했습니다'); return; }
+    var row = d.rows.filter(function (r) { return r.label === tr.rowLabel; })[0];
+    if (!row) { row = { label: tr.rowLabel || '영역', items: [] }; d.rows.push(row); }
+    if (!row.items.some(function (it) { return it.id === tr.item.id; })) {
+      row.items.splice(Math.max(0, Math.min(Number(tr.index) || 0, row.items.length)), 0, tr.item);
+    }
+    L.trash.splice(idx, 1);
+    view.lifeSel = tr.decadeId;
+    L.sel = tr.decadeId;
+    saveState(); renderLife(); toast('항목을 되살렸습니다');
+  }
+
+  function lifeDelRow(decId, rowIdx) {
+    var L = lifeData();
+    var d = lifeDecadeById(decId);
+    if (!d || !d.rows[rowIdx]) return;
+    var row = d.rows.splice(rowIdx, 1)[0];
+    L.trash.push({ kind: 'row', tid: 'tr' + uid(), decadeId: d.id, decadeTitle: d.title, index: rowIdx, row: row });
+    saveState(); renderLife();
+    toast('영역을 지웠습니다 · 아래에서 되살릴 수 있습니다');
+  }
+
+  function lifeRestoreRow(tid) {
+    var L = lifeData();
+    var idx = -1;
+    L.trash.forEach(function (x, i) { if (x.tid === tid) idx = i; });
+    if (idx < 0) return;
+    var tr = L.trash[idx];
+    var d = lifeDecadeById(tr.decadeId);
+    if (!d) { toast('연령대가 없어 되살리지 못했습니다'); return; }
+    d.rows.splice(Math.max(0, Math.min(Number(tr.index) || 0, d.rows.length)), 0, tr.row);
+    L.trash.splice(idx, 1);
+    view.lifeSel = d.id;
+    L.sel = d.id;
+    saveState(); renderLife(); toast('영역을 되살렸습니다');
+  }
+
+  function lifeAddDecade() {
+    var L = lifeData();
+    var last = L.decades[L.decades.length - 1];
+    var labels = (last && last.rows.length) ? last.rows.map(function (r) { return r.label; })
+      : ['신체적 / 경제적', '정신적 / 자기개발', '사회적(가족) / 커뮤니케이션', '영적'];
+    var d = {
+      id: 'ld' + uid(), title: '새 연령대', range: '', head: '', base: false,
+      rows: labels.map(function (label) { return { label: label, items: [] }; })
+    };
+    L.decades.push(d);
+    view.lifeEdit = d.id;
+    view.lifeSel = d.id;
+    L.sel = d.id;
+    saveState(); renderLife();
+    var input = $('#panel-life [data-act="life-dec-title"][data-dec="' + d.id + '"]');
+    if (input) { input.focus(); input.select(); }
+    toast('연령대를 더했습니다 · 제목과 기간을 채워 주세요');
+  }
+
+  function lifeDelDecade(decId) {
+    var L = lifeData();
+    var idx = -1;
+    L.decades.forEach(function (d, i) { if (d.id === decId) idx = i; });
+    if (idx < 0) return;
+    var d = L.decades[idx];
+    L.decades.splice(idx, 1);
+    L.trash.push({ kind: 'decade', tid: 'tr' + uid(), index: idx, decade: d });
+    if (view.lifeEdit === decId) view.lifeEdit = null;
+    if (view.lifeSel === decId) view.lifeSel = 'all';
+    if (L.sel === decId) L.sel = 'all';
+    saveState(); renderLife();
+    toast('연령대를 지웠습니다 · 아래에서 되살릴 수 있습니다');
+  }
+
+  function lifeRestoreDecade(tid) {
+    var L = lifeData();
+    var idx = -1;
+    L.trash.forEach(function (x, i) { if (x.tid === tid) idx = i; });
+    if (idx < 0) return;
+    var tr = L.trash[idx];
+    if (L.decades.some(function (d) { return d.id === tr.decade.id; })) { L.trash.splice(idx, 1); saveState(); renderLife(); return; }
+    L.decades.splice(Math.max(0, Math.min(Number(tr.index) || 0, L.decades.length)), 0, tr.decade);
+    L.trash.splice(idx, 1);
+    view.lifeSel = tr.decade.id;
+    L.sel = tr.decade.id;
+    saveState(); renderLife(); toast('연령대를 되살렸습니다');
+  }
+
   function onClick(e) {
     var t = e.target.closest('[data-act]');
     if (!t) {
@@ -1810,6 +2234,11 @@
       saveState(); renderYearView();
     } else if (act === 'month-select') {
       view.monthKey = t.getAttribute('data-month');
+      renderMonth();
+    } else if (act === 'month-prev' || act === 'month-next') {
+      var my = Number(view.monthKey.slice(0, 4)), mm = Number(view.monthKey.slice(5, 7)) + (act === 'month-next' ? 1 : -1);
+      if (mm < 1) { mm = 12; my--; } if (mm > 12) { mm = 1; my++; }
+      view.monthKey = my + '-' + pad(mm);
       renderMonth();
     } else if (act === 'month-this') {
       var n = new Date();
@@ -1877,6 +2306,8 @@
       addGoalParent('', '새 목표', '직접 만든 목표', '');
       refreshPerf();
       toast('새 목표를 만들었습니다');
+    } else if (act === 'cal-to-task') {
+      calAddTask(t.getAttribute('data-ev'), t.getAttribute('data-date'));
     } else if (act === 'life-goal') {
       var itemId = t.getAttribute('data-item');
       var found = findLifeItem(itemId);
@@ -1884,6 +2315,42 @@
       addGoalParent(itemId, found.text, found.decade.title + ' · ' + found.row.label, found.row.label);
       renderLife();
       toast('연간 목표로 연결했습니다 · 목표별 성과에서 주간 To-Do를 더하세요');
+    } else if (act === 'life-item-add') {
+      lifeAddItem(t.getAttribute('data-dec'), Number(t.getAttribute('data-row')));
+    } else if (act === 'life-pick') {
+      var pick = t.getAttribute('data-dec');
+      view.lifeSel = pick;
+      lifeData().sel = pick;
+      saveState(); renderLife();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else if (act === 'life-item-del') {
+      lifeDelItem(t.getAttribute('data-dec'), t.getAttribute('data-id'));
+    } else if (act === 'life-item-restore') {
+      lifeRestoreItem(t.getAttribute('data-tid'));
+    } else if (act === 'life-row-restore') {
+      lifeRestoreRow(t.getAttribute('data-tid'));
+    } else if (act === 'life-dec-add') {
+      lifeAddDecade();
+    } else if (act === 'life-dec-edit') {
+      var editId = t.getAttribute('data-dec');
+      view.lifeEdit = view.lifeEdit === editId ? null : editId;
+      renderLife();
+      if (view.lifeEdit) {
+        var ti = $('#panel-life [data-act="life-dec-title"][data-dec="' + editId + '"]');
+        if (ti) ti.focus();
+      }
+    } else if (act === 'life-dec-del') {
+      lifeDelDecade(t.getAttribute('data-dec'));
+    } else if (act === 'life-dec-restore') {
+      lifeRestoreDecade(t.getAttribute('data-tid'));
+    } else if (act === 'life-row-add') {
+      var rd = lifeDecadeById(t.getAttribute('data-dec'));
+      if (!rd) return;
+      rd.rows.push({ label: '새 영역', items: [] });
+      saveState(); renderLife();
+      toast('영역을 더했습니다 · 이름을 눌러 고치세요');
+    } else if (act === 'life-row-del') {
+      lifeDelRow(t.getAttribute('data-dec'), Number(t.getAttribute('data-row')));
     } else if (act === 'goto-week') {
       setTab('yearly'); setSub('week');
     } else if (act === 'dream-add') {
@@ -1921,15 +2388,8 @@
   }
 
   function findLifeItem(itemId) {
-    var out = null;
-    PLAN.life.decades.forEach(function (d) {
-      d.rows.forEach(function (r, ri) {
-        r.items.forEach(function (text, ii) {
-          if (lifeItemId(d, ri, ii) === itemId) out = { text: text, row: r, decade: d };
-        });
-      });
-    });
-    return out;
+    var hit = lifeFindItem(itemId);
+    return hit ? { text: hit.item.text, row: hit.row, decade: hit.decade } : null;
   }
 
   function onChange(e) {
@@ -2010,14 +2470,38 @@
     } else if (act === 'day-memo') {
       dayData(dateKey(view.day)).memo = t.value;
       saveState();
+    } else if (act === 'life-dec-title' || act === 'life-dec-range' || act === 'life-dec-head') {
+      var ld = lifeDecadeById(t.getAttribute('data-dec'));
+      if (!ld) return;
+      var lf = act === 'life-dec-title' ? 'title' : act === 'life-dec-range' ? 'range' : 'head';
+      ld[lf] = t.value;
+      saveState();
+      var card = t.closest('.tl-card');
+      if (card) {
+        if (lf === 'title') {
+          var h3 = card.querySelector('.tl-head h3'); if (h3) h3.textContent = t.value || '연령대';
+          var gh = card.querySelector('.ghost'); if (gh) gh.textContent = lifeGhost(t.value);
+        } else if (lf === 'range') {
+          var rg = card.querySelector('.tl-head .range'); if (rg) rg.textContent = t.value;
+        } else {
+          var hd = card.querySelector('.tl-head .head'); if (hd) hd.textContent = t.value;
+        }
+      }
     }
   }
 
   function onBlur(e) {
     var t = e.target;
-    if (!t.getAttribute || t.getAttribute('contenteditable') !== 'true') return;
+    if (!t.getAttribute) return;
     var act = t.getAttribute('data-act');
     var text = (t.textContent || '').trim();
+
+    if (act === 'life-dec-title') {
+      var lead = lifeDecadeById(t.getAttribute('data-dec'));
+      if (lead && !String(t.value || '').trim()) { lead.title = '연령대'; saveState(); renderLife(); }
+      return;
+    }
+    if (t.getAttribute('contenteditable') !== 'true') return;
     if (act === 'month-item-text') {
       var md = STATE.months[view.monthKey];
       var it = md && md.items.filter(function (x) { return x.id === t.getAttribute('data-id'); })[0];
@@ -2063,6 +2547,17 @@
       if (!text) { t.textContent = PLAN.meta.northStar || ''; STATE.northStar = ''; }
       else STATE.northStar = text === (PLAN.meta.northStar || '') ? '' : text;
       saveState();
+    } else if (act === 'life-item-text') {
+      var lhit = lifeFindItem(t.getAttribute('data-id'));
+      if (!lhit) return;
+      if (!text) { renderLife(); return; }
+      if (text !== lhit.item.text) { lhit.item.text = text; saveState(); }
+    } else if (act === 'life-row-label') {
+      var ldc = lifeDecadeById(t.getAttribute('data-dec'));
+      var lrow = ldc && ldc.rows[Number(t.getAttribute('data-row'))];
+      if (!lrow) return;
+      if (!text) { renderLife(); return; }
+      if (text !== lrow.label) { lrow.label = text; saveState(); }
     }
   }
 
@@ -2155,16 +2650,19 @@
     KEY = key; PLAN = plan;
     return loadState().then(function (r) {
       STATE = r.state;
-      initView();
-      buildShell();
-      renderAll();
-      var lock = document.getElementById('lock');
-      lock.classList.add('closing');
-      document.getElementById('app').hidden = false;
-      document.title = PLAN.meta.title;
-      setTimeout(function () { lock.style.display = 'none'; }, 380);
-      if (r.warn) toast(r.warn);
-      saveState(true);
+      return openCalendar(key).then(function (cal) {
+        CALDATA = cal;
+        initView();
+        buildShell();
+        renderAll();
+        var lock = document.getElementById('lock');
+        lock.classList.add('closing');
+        document.getElementById('app').hidden = false;
+        document.title = PLAN.meta.title;
+        setTimeout(function () { lock.style.display = 'none'; }, 380);
+        if (r.warn) toast(r.warn);
+        saveState(true);
+      });
     });
   }
 
