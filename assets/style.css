@@ -142,6 +142,10 @@ a{color:var(--navy)}
 }
 .tab:hover{background:#EEEAE0;color:var(--navy)}
 .tab[aria-selected=true]{background:var(--navy);color:var(--cream)}
+.tab-short{display:none}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,[contenteditable=true]:focus-visible{
+  outline:2px solid var(--gold);outline-offset:2px;
+}
 
 main{max-width:none;margin:0;padding:0}
 .tab-panel{max-width:1180px;margin:0 auto;padding:26px 20px 90px}
@@ -848,7 +852,10 @@ table.flow tfoot td{font-weight:800;color:var(--navy);border-top:2px solid var(-
   .goal-under{padding-left:0}
   .brand-sub{display:none}
   .save-state{display:none}
-  .tab{padding:9px 12px;font-size:14px}
+  .tabs{gap:2px;padding:0 8px 8px}
+  .tab{padding:7px 6px;font-size:12.5px}
+  .tab-full{display:none}
+  .tab-short{display:inline}
   .hero h1{font-size:21.5px}
   .hero-tag{font-size:14px}
   .stat-chip{flex:1 1 40%;min-width:0;padding:9px 12px}

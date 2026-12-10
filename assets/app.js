@@ -470,11 +470,11 @@
 
   /* ───────────── view state + shell ───────────── */
   var TABS = [
-    { id: 'yearly', label: '📅 올해 플랜' },
-    { id: 'life', label: '🗺️ 인생 로드맵' },
-    { id: 'dream', label: '✨ 빅 드림 리스트' },
-    { id: 'decl', label: '📜 나의 선언문' },
-    { id: 'roi', label: '📈 나의 ROI 지표' }
+    { id: 'yearly', label: '📅 2027 올해 플랜', short: '📅 플랜' },
+    { id: 'life', label: '🗺️ 인생 로드맵', short: '🗺️ 로드맵' },
+    { id: 'dream', label: '✨ 빅 드림 리스트', short: '✨ 빅드림' },
+    { id: 'decl', label: '📜 나의 선언문', short: '📜 선언문' },
+    { id: 'roi', label: '📈 나의 ROI 지표', short: '📈 ROI' }
   ];
   var view = { tab: 'yearly', sub: 'year', year: 0, monthKey: '', weekStart: null, day: null, stampWeek: null, finMonth: '' };
 
@@ -538,7 +538,8 @@
     ].join('\n');
 
     $('#tabs').innerHTML = TABS.map(function (t) {
-      return '<button class="tab" role="tab" data-tab="' + t.id + '" aria-selected="false">' + t.label + '</button>';
+      return '<button class="tab" role="tab" data-tab="' + t.id + '" aria-selected="false">' +
+        '<span class="tab-full">' + t.label + '</span><span class="tab-short">' + t.short + '</span></button>';
     }).join('');
 
     $('#tabs').addEventListener('click', function (e) {
