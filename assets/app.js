@@ -155,6 +155,7 @@
       customGoals: [],
       lifeLinks: {},
       life: null,
+      calAreaOverrides: {},
       updatedAt: null
     };
   }
@@ -201,6 +202,10 @@
     if (typeof s.perf.weekLimit !== 'number' || s.perf.weekLimit < 0) s.perf.weekLimit = 40;
     s.customGoals = Array.isArray(s.customGoals) ? s.customGoals : [];
     s.lifeLinks = s.lifeLinks || {};
+    // 캘린더 일정 영역 직접 지정 — 사용자가 배지에서 고른 값은 자동 분류보다 우선하고
+    // 재동기화·새로고침 뒤에도 그대로 남는다. (키: 이벤트 id + 날짜/시각/제목 지문)
+    s.calAreaOverrides = (s.calAreaOverrides && typeof s.calAreaOverrides === 'object' && !Array.isArray(s.calAreaOverrides))
+      ? s.calAreaOverrides : {};
     s.life = seedLifeIfNeeded(s.life);
     s.northStar = typeof s.northStar === 'string' ? s.northStar : '';
     return s;
@@ -760,6 +765,75 @@
     for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
     return null;
   }
+  /* ── 일정 영역 직접 지정 ──
+     자동 분류(e.area)는 그대로 두고, 사용자가 배지에서 고른 영역만
+     STATE.calAreaOverrides 에 남긴다. 키는 이벤트 id(구글 캘린더 id라 재동기화해도 같다)와
+     '날짜|시각|제목' 지문을 함께 써서, 일정이 지워졌다 다시 만들어져 id가 바뀌어도 살아남는다. */
+  function calSig(e) { return [e.start || '', e.startTime || '', e.title || ''].join('|'); }
+  function calOverrides() {
+    if (!STATE.calAreaOverrides || typeof STATE.calAreaOverrides !== 'object' || Array.isArray(STATE.calAreaOverrides)) {
+      STATE.calAreaOverrides = {};
+    }
+    return STATE.calAreaOverrides;
+  }
+  function calAreaOf(e) {
+    var ov = calOverrides();
+    var byId = e.id ? ov[e.id] : '';
+    if (byId && calAreaInfo(byId)) return byId;
+    var bySig = ov[calSig(e)];
+    if (bySig && calAreaInfo(bySig)) return bySig;
+    return e.area;
+  }
+  function calAreaLabel(id) {
+    var a = calAreaInfo(id);
+    return a ? (String(a.name).split(' / ')[0]) : '일정';
+  }
+  function calAreaOptions(sel) {
+    var opts = (PLAN.yearly.areas || []).map(function (a) {
+      return '<option value="' + esc(a.id) + '"' + (a.id === sel ? ' selected' : '') + '>' +
+        esc((a.icon ? a.icon + ' ' : '') + String(a.name).split(' / ')[0]) + '</option>';
+    }).join('');
+    if (!calAreaInfo(sel)) opts = '<option value="" selected>일정</option>' + opts;
+    return opts;
+  }
+  // 배지·왼쪽 컬러 바를 다시 그리지 않고 그 자리에서 바로 바꾼다(포커스 유지).
+  function calPaintArea(evId, areaId) {
+    var c = areaId ? areaColor(areaId) : null;
+    $$('select[data-act="cal-area"]').forEach(function (sel) {
+      if (sel.getAttribute('data-ev') !== evId) return;
+      var row = sel.closest('.cal-row');
+      if (row && c) row.setAttribute('style', areaVars(c));
+      sel.value = areaId || '';
+      sel.title = '영역 바꾸기 — ' + calAreaLabel(areaId);
+    });
+  }
+  function calSetArea(evId, dayKey, areaId) {
+    var ev = null;
+    calEvents().forEach(function (e) { if (!ev && e.id === evId) ev = e; });
+    if (!ev) return;
+    var ov = calOverrides();
+    if (areaId && calAreaInfo(areaId) && areaId !== ev.area) {
+      ov[ev.id] = areaId;
+      ov[calSig(ev)] = areaId;
+    } else {
+      // 자동 분류와 같아지면 지정을 지워 둔다(나중에 분류 규칙이 바뀌면 다시 자동으로 따른다).
+      delete ov[ev.id];
+      delete ov[calSig(ev)];
+      areaId = calAreaOf(ev);
+    }
+    var dd = STATE.days[dayKey];
+    var touched = false;
+    if (dd && dd.tasks) {
+      var tx = calTaskText(ev), name = calAreaInfo(areaId) ? calAreaInfo(areaId).name : '';
+      dd.tasks.forEach(function (t) {
+        if (t.from === 'cal' && t.text === tx && t.area !== name) { t.area = name; touched = true; }
+      });
+    }
+    saveState();
+    // 이미 그 날 할 일로 담아 둔 항목이 있으면 목록의 영역 태그까지 다시 그린다.
+    if (touched) refreshPerf(); else calPaintArea(evId, areaId);
+    toast('일정 영역을 바꿨습니다 — ' + calAreaLabel(areaId));
+  }
   /* ── 영역 컬러: 일/직업 노랑 · 가정/재정 핑크 · 자기개발 파랑 · 건강 초록 · 봉사/신앙 보라 · 영적 청록 ── */
   var AREA_FALLBACK = { main: '#C8A24A', bg: '#F3E9D2', text: '#8F6B2C' };
   function areaColor(id) {
@@ -802,15 +876,17 @@
     return '동기화 ' + String(CALDATA.generatedAt).slice(5, 10).replace('-', '.') + ' · ' + calEvents().length + '건';
   }
   function calRowHTML(e, dayKey) {
-    var a = calAreaInfo(e.area);
+    var areaId = calAreaOf(e);
+    var a = calAreaInfo(areaId);
     var added = calTaskAdded(e, dayKey);
     var c = a ? areaColor(a.id) : null;
     return [
       '<div class="cal-row' + (e.allDay ? ' allday' : '') + '"' + (c ? ' style="' + areaVars(c) + '"' : '') + '>',
       '  <span class="ct">' + esc(calTimeText(e)) + '</span>',
       '  <span class="cn">' + esc(e.title) + (e.place ? '<em>' + esc(e.place) + '</em>' : '') + '</span>',
-      '  <span class="cbadge"' + (a ? ' title="' + esc(a.name) + '"' : '') + '>' +
-        esc((a ? (a.icon ? a.icon + ' ' : '') : '') + (a ? String(a.name).split(' / ')[0] : '일정')) + '</span>',
+      '  <select class="cbadge" data-act="cal-area" data-ev="' + esc(e.id) + '" data-date="' + dayKey + '"' +
+        ' aria-label="' + esc(e.title) + ' 영역 바꾸기" title="영역 바꾸기 — ' + esc(calAreaLabel(areaId)) + '">' +
+        calAreaOptions(areaId) + '</select>',
       '  <button class="cadd no-print' + (added ? ' on' : '') + '" data-act="cal-to-task" data-ev="' + esc(e.id) + '" data-date="' + dayKey + '"' +
         (added ? ' disabled' : '') + ' title="' + (added ? '이미 그 날 할 일에 있습니다' : '그 날 할 일에 담기') + '">' + (added ? '✓' : '＋') + '</button>',
       '</div>'
@@ -822,7 +898,7 @@
   function calDaySectionHTML(dayKey) {
     if (!calEvents().length) return '';
     var list = calOnDate(dayKey);
-    return '<div class="field cal-field"><div class="label"><span>📅 구글 캘린더</span> <span class="hint">' + esc(calSyncedLabel()) + '</span></div>' +
+    return '<div class="field cal-field"><div class="label"><span>📅 구글 캘린더</span> <span class="hint">' + esc(calSyncedLabel()) + ' · 배지를 눌러 영역 변경</span></div>' +
       (list.length ? calListHTML(list, dayKey) : '<p class="empty">이 날은 캘린더 일정이 없습니다.</p>') +
       '</div>';
   }
@@ -852,7 +928,7 @@
     var body = calRangeHTML(ws, addDays(ws, 6));
     return [
       '<div class="card cal-card" style="margin-top:14px">',
-      '  <div class="sec-head"><h2>📅 이 주의 일정</h2><span class="aside">' + esc(calSyncedLabel()) + '</span></div>',
+      '  <div class="sec-head"><h2>📅 이 주의 일정</h2><span class="aside">' + esc(calSyncedLabel()) + ' · 배지로 변경</span></div>',
       body || '  <p class="empty">이 주에는 캘린더 일정이 없습니다.</p>',
       '</div>'
     ].join('\n');
@@ -878,7 +954,7 @@
     var dd = dayData(dayKey);
     var text = calTaskText(ev);
     if (dd.tasks.some(function (t) { return t.text === text; })) { toast('이미 그 날 할 일에 있습니다'); return; }
-    var info = calAreaInfo(ev.area);
+    var info = calAreaInfo(calAreaOf(ev));
     dd.tasks.push({ id: 't' + uid(), text: text, done: false, from: 'cal', area: info ? info.name : '' });
     saveState(); refreshPerf();
     toast('그 날 할 일에 담았습니다');
@@ -2740,7 +2816,9 @@
     var t = e.target;
     var act = t.getAttribute('data-act');
     if (!act) return;
-    if (act === 'year-select') {
+    if (act === 'cal-area') {
+      calSetArea(t.getAttribute('data-ev'), t.getAttribute('data-date'), t.value);
+    } else if (act === 'year-select') {
       setYear(Number(t.value));
     } else if (act === 'toggle-area') {
       var st = areaState(t.getAttribute('data-area'), view.year);

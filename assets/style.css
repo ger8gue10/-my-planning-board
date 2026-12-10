@@ -757,7 +757,7 @@ textarea.memo-area:focus{outline:2px solid var(--gold-soft);outline-offset:1px;b
   border-left:3px solid var(--gold-soft);border-radius:10px;background:#fff;
 }
 .cal-row{--ac:var(--gold-soft);--acbg:var(--gold-faint);--actx:#8F6B2C;border-left-color:var(--ac)}
-.cal-row.allday{border-left-color:var(--navy-3);background:#FBFAF6}
+.cal-row.allday{border-left-color:var(--ac);background:#FBFAF6}
 .cal-row .ct{
   flex:0 0 auto;min-width:46px;font-size:11.5px;font-weight:800;color:var(--gold);
   font-variant-numeric:tabular-nums;letter-spacing:-.01em;
@@ -769,6 +769,17 @@ textarea.memo-area:focus{outline:2px solid var(--gold-soft);outline-offset:1px;b
   flex:0 0 auto;font-size:10.5px;font-weight:800;border-radius:6px;padding:2px 6px;
   background:var(--acbg);color:var(--actx);white-space:nowrap;
 }
+/* 영역 배지 = 바로 고칠 수 있는 작은 선택 상자 (누르면 6개 영역 중 고름) */
+.cal-row select.cbadge{
+  -webkit-appearance:none;appearance:none;border:0;font-family:inherit;font-weight:800;
+  padding:3px 17px 3px 7px;border-radius:7px;line-height:1.5;cursor:pointer;
+  max-width:46%;text-overflow:ellipsis;
+  background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='7' height='4'%3E%3Cpath d='M0 0h7L3.5 4z' fill='%238F6B2C'/%3E%3C/svg%3E");
+  background-repeat:no-repeat;background-position:right 5px center;background-size:7px 4px;
+}
+.cal-row select.cbadge:hover{border-color:transparent;filter:brightness(.97)}
+.cal-row select.cbadge:focus-visible{outline:2px solid var(--gold);outline-offset:1px}
+.cal-row select.cbadge option{background:#fff;color:var(--navy)}
 .cal-row .cadd{
   flex:0 0 auto;border:1px solid var(--line);background:#fff;color:var(--muted);
   border-radius:7px;font-size:11px;font-weight:800;line-height:1;padding:3px 6px;
@@ -1123,10 +1134,11 @@ table.flow tfoot td{font-weight:800;color:var(--navy);border-top:2px solid var(-
   .leb-grid{grid-template-columns:1fr}
   .lifetab{padding:6px 12px;font-size:12.5px}
   .lifetabs{margin-top:8px;flex-wrap:wrap;overflow-x:visible}
-  .cal-row{padding:6px 8px;gap:6px;align-items:flex-start;flex-wrap:wrap}
+  .cal-row{padding:6px 8px;gap:4px 6px;align-items:flex-start;flex-wrap:wrap}
   .cal-row .ct{min-width:42px;padding-top:1px}
   .cal-row .cn{font-size:13px;flex:1 1 60%}
   .cal-row .cbadge{order:3;font-size:10px}
+  .cal-row select.cbadge{font-size:10.5px;padding:5px 18px 5px 7px;min-height:26px;max-width:52%}
   .cal-row .cadd{order:4;margin-left:auto}
   .decl{padding:26px 18px}
   .decl p{font-size:16.5px}
