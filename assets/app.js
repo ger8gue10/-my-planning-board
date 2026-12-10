@@ -490,13 +490,6 @@
     lifeEachItem(function (it, r, d) { if (!hit && it.id === id) hit = { item: it, row: r, decade: d }; });
     return hit;
   }
-  function lifeStats() {
-    var total = 0, linked = 0;
-    lifeEachItem(function (it) { total++; if (lifeLinksFor(it.id).length) linked++; });
-    return { total: total, linked: linked };
-  }
-
-  /* 지금 어느 연령대인지 — 기간("2019 ~ 2028")에 올해가 드는 카드를 고릅니다. */
   function lifeCurrentDecadeId() {
     var list = lifeDecades();
     if (!list.length) return 'all';
@@ -655,7 +648,11 @@
     return rows.join('');
   }
   function calOnMonth(key) {
-    return calEvents().filter(function (e) { return e.start.slice(0, 7) === key || (e.start < key + '-32' && (e.end || e.start) > key + '-01'); });
+    var y = Number(key.slice(0, 4)), m = Number(key.slice(5, 7));
+    var first = key + '-01', last = key + '-' + pad(new Date(y, m, 0).getDate());
+    return calEvents().filter(function (e) {
+      return e.start <= last && (e.end || e.start) > first;
+    });
   }
   function calWeekHTML(ws) {
     if (!calEvents().length) return '';
