@@ -72,6 +72,21 @@ a{color:var(--navy)}
 }
 .lock input[type=password]::placeholder{color:rgba(247,246,242,.4);letter-spacing:.02em}
 .lock input[type=password]:focus{border-color:var(--gold);background:rgba(255,255,255,.11)}
+/* 숨긴 아이디 칸: 브라우저 비밀번호 관리자가 아이디–비밀번호 짝을 알아보게 두는 자리 */
+.lock .lock-user{
+  position:absolute;left:-9999px;top:0;width:1px;height:1px;padding:0;border:0;
+  opacity:0;pointer-events:none;
+}
+.lock-stay{
+  display:flex;align-items:center;justify-content:center;gap:10px;
+  margin:-2px 0 0;font-size:15.5px;line-height:1.4;color:rgba(247,246,242,.82);
+  cursor:pointer;-webkit-tap-highlight-color:transparent;user-select:none;
+}
+.lock-stay input[type=checkbox]{
+  width:22px;height:22px;margin:0;flex:0 0 auto;cursor:pointer;
+  accent-color:var(--gold);
+}
+.lock-stay input[type=checkbox]:focus-visible{outline:2px solid var(--gold);outline-offset:3px}
 .lock button{
   padding:16px 18px;border-radius:14px;border:0;background:var(--gold);color:#181206;
   font-size:17px;font-weight:700;letter-spacing:.02em;transition:filter .2s,transform .1s;

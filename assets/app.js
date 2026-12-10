@@ -5,6 +5,8 @@
   var AAD = new TextEncoder().encode('my-planning-board:v1');
   var CAL_AAD = new TextEncoder().encode('my-planning-board:cal:v1');
   var LS_KEY = 'piltong.planning.state.v3';
+  var STAY_KEY = 'piltong.planning.stay.v1';        // 이 기기 자동 잠금 해제 열쇠
+  var STAY_PREF_KEY = 'piltong.planning.stay.pref'; // 마지막으로 고른 체크 상태(기본은 체크)
   var errors = (window.__appErrors = window.__appErrors || []);
   window.addEventListener('error', function (e) { errors.push(String(e.message || e.error)); });
   window.addEventListener('unhandledrejection', function (e) {
@@ -54,22 +56,74 @@
   /* ───────────── crypto + state ───────────── */
   var PLAN = null, KEY = null, STATE = null, SAVE_T = null, CALDATA = null;
 
-  function deriveKey(pw, salt, iter) {
+  function deriveKey(pw, salt, iter, extractable) {
     return crypto.subtle.importKey('raw', new TextEncoder().encode(pw.normalize('NFC')), 'PBKDF2', false, ['deriveKey'])
       .then(function (base) {
         return crypto.subtle.deriveKey(
           { name: 'PBKDF2', salt: salt, iterations: iter, hash: 'SHA-256' },
-          base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+          base, { name: 'AES-GCM', length: 256 }, !!extractable, ['encrypt', 'decrypt']
         );
       });
   }
-  function openVault(pw) {
+  function decryptPlan(key) {
+    return crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: b64d(VAULT.iv), additionalData: AAD }, key, b64d(VAULT.ct)
+    ).then(function (pt) {
+      return { key: key, plan: JSON.parse(new TextDecoder().decode(pt)) };
+    });
+  }
+
+  /* ── 이 기기에서 로그인 유지 ──
+     공개 배포 파일(vault.js·cal.js)은 그대로 암호문이다. 여기 localStorage에는
+     이 기기에서만 쓰는 복호화 열쇠(raw AES 키)와 검증용 메타(salt·iter)를 둔다.
+     잠금 버튼이나 체크 해제 시 이 열쇠를 즉시 지운다. */
+  function storeStayKey(key) {
+    if (!key.extractable) return Promise.resolve();
+    return crypto.subtle.exportKey('raw', key).then(function (raw) {
+      try {
+        localStorage.setItem(STAY_KEY, JSON.stringify({
+          v: 1, k: b64e(raw), salt: VAULT.salt, iter: VAULT.iter, at: Date.now()
+        }));
+      } catch (e) { errors.push('stay-store: ' + e.message); }
+    }).catch(function (e) { errors.push('stay-export: ' + e.message); });
+  }
+  function readStayKey() {
+    try {
+      var o = JSON.parse(localStorage.getItem(STAY_KEY) || 'null');
+      if (!o || o.v !== 1 || !o.k) return null;
+      return o;
+    } catch (e) { return null; }
+  }
+  function clearStayKey() {
+    try { localStorage.removeItem(STAY_KEY); } catch (e) { /* 저장소를 못 쓰는 브라우저 */ }
+  }
+  // 저장된 열쇠로 비밀번호 없이 연다. 열쇠가 지난 비밀번호·지난 salt로 만든 것이라
+  // 복호화에 실패하면 그 열쇠를 지우고 잠금 화면을 그대로 둔다.
+  function autoUnlock() {
+    var saved = readStayKey();
+    if (!saved) return Promise.resolve(false);
+    if (saved.salt !== VAULT.salt || saved.iter !== VAULT.iter) {
+      clearStayKey();
+      return Promise.resolve(false);
+    }
+    return crypto.subtle.importKey('raw', b64d(saved.k), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+      .then(decryptPlan)
+      .then(function (res) {
+        return showApp(res.key, res.plan).then(function () { return true; });
+      })
+      .catch(function (e) {
+        errors.push('stay-unlock: ' + (e && e.message));
+        clearStayKey();
+        return false;
+      });
+  }
+
+  function openVault(pw, stay) {
     var salt = b64d(VAULT.salt);
-    return deriveKey(pw, salt, VAULT.iter).then(function (key) {
-      return crypto.subtle.decrypt(
-        { name: 'AES-GCM', iv: b64d(VAULT.iv), additionalData: AAD }, key, b64d(VAULT.ct)
-      ).then(function (pt) {
-        return { key: key, plan: JSON.parse(new TextDecoder().decode(pt)) };
+    return deriveKey(pw, salt, VAULT.iter, !!stay).then(function (key) {
+      return decryptPlan(key).then(function (res) {
+        if (!stay) { clearStayKey(); return res; }
+        return storeStayKey(key).then(function () { return res; });
       });
     });
   }
@@ -778,7 +832,16 @@
     });
     $('#btnPrint').addEventListener('click', doPrint);
     $('#btnLock').addEventListener('click', function () {
-      saveState(true).then(function () { location.reload(); });
+      // 저장된 자동 잠금 해제 열쇠를 즉시 지우고 저장한 뒤 잠금 화면으로 돌아간다.
+      clearStayKey();
+      var done = false;
+      var go = function () {
+        if (done) return;
+        done = true;
+        location.reload();
+      };
+      saveState(true).then(go, go);
+      setTimeout(go, 2500);
     });
 
     app.addEventListener('click', onClick);
@@ -2668,9 +2731,8 @@
     var input = document.getElementById('pw');
     var msg = document.getElementById('lockMsg');
     var btn = document.getElementById('lockBtn');
+    var stayBox = document.getElementById('stayLogin');
     var tries = 0;
-
-    if (input) input.focus();
 
     if (!window.VAULT) {
       msg.className = 'lock-msg';
@@ -2679,14 +2741,28 @@
       return;
     }
 
+    // ‘이 기기에서 로그인 유지’ — 한 번도 고른 적이 없으면 체크(기본값).
+    // 지난번에 직접 체크를 풀었다면 그 선택을 기억한다.
+    var pref = null;
+    try { pref = localStorage.getItem(STAY_PREF_KEY); } catch (e) { /* 저장소 사용 불가 */ }
+    if (stayBox) stayBox.checked = pref !== '0';
+    if (stayBox) {
+      stayBox.addEventListener('change', function () {
+        try { localStorage.setItem(STAY_PREF_KEY, stayBox.checked ? '1' : '0'); } catch (e) { /* 무시 */ }
+        // 체크를 풀면 이미 저장된 열쇠도 바로 지운다.
+        if (!stayBox.checked) clearStayKey();
+      });
+    }
+
     form.addEventListener('submit', function (e) {
       e.preventDefault();
       var pw = input.value;
+      var stay = !!(stayBox && stayBox.checked);
       if (!pw) { msg.className = 'lock-msg'; msg.textContent = '비밀번호를 입력해 주세요.'; return; }
       btn.disabled = true;
       msg.className = 'lock-msg busy';
       msg.textContent = '여는 중…';
-      openVault(pw).then(function (res) {
+      openVault(pw, stay).then(function (res) {
         return showApp(res.key, res.plan);
       }).catch(function () {
         tries++;
@@ -2700,5 +2776,29 @@
         }
       });
     });
+
+    // 이 기기에 저장된 열쇠가 있으면 비밀번호를 묻지 않고 바로 연다.
+    if (readStayKey()) {
+      btn.disabled = true;
+      msg.className = 'lock-msg busy';
+      msg.textContent = '이 기기에서 여는 중…';
+      autoUnlock().then(function (opened) {
+        if (opened) {
+          toast('이 기기에서 자동으로 열렸습니다 · 상단 🔒 잠금으로 잠글 수 있습니다');
+          return;
+        }
+        btn.disabled = false;
+        msg.className = 'lock-msg';
+        msg.textContent = '';
+        if (input) input.focus();
+      }).catch(function () {
+        btn.disabled = false;
+        msg.className = 'lock-msg';
+        msg.textContent = '';
+        if (input) input.focus();
+      });
+    } else if (input) {
+      input.focus();
+    }
   });
 })();

@@ -18,10 +18,16 @@
     <div class="lock-mark">2027</div>
     <h1>나의 플래닝 보드</h1>
     <p class="lead">비밀번호를 입력하면 보드가 열립니다.<br>계획과 기록은 이 기기에 암호화되어 저장됩니다.</p>
-    <form id="lockForm" autocomplete="off">
-      <input id="pw" type="password" inputmode="text" autocomplete="current-password"
+    <form id="lockForm" method="post" action="javascript:void(0)" autocomplete="on">
+      <input id="lockUser" name="username" type="text" class="lock-user" value="piltong-board"
+             autocomplete="username" tabindex="-1" aria-hidden="true">
+      <input id="pw" name="password" type="password" inputmode="text" autocomplete="current-password"
              spellcheck="false" autocapitalize="off" autocorrect="off"
              placeholder="비밀번호" aria-label="비밀번호">
+      <label class="lock-stay" for="stayLogin" title="공용 기기에서는 체크를 풀어 주세요">
+        <input id="stayLogin" name="stay" type="checkbox" checked>
+        <span>이 기기에서 로그인 유지</span>
+      </label>
       <button id="lockBtn" type="submit">열기</button>
       <p class="lock-msg" id="lockMsg" role="status" aria-live="polite"></p>
     </form>
