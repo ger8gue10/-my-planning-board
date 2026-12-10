@@ -602,7 +602,7 @@ textarea.memo-area:focus{outline:2px solid var(--gold-soft);outline-offset:1px;b
 @media (hover:none){.li .lidel{opacity:1}}
 .li .lidel:hover{color:var(--warn);background:#F6EDE8}
 .lrow-add{
-  border:0;background:none;color:var(--gold);font-size:11.5px;font-weight:700;
+  align-self:flex-start;border:0;background:none;color:var(--gold);font-size:11.5px;font-weight:700;
   padding:4px 0 0;margin-left:-2px;opacity:.75;text-align:left;
 }
 .lrow-add:hover{opacity:1}
