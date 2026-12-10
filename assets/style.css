@@ -96,7 +96,7 @@ a{color:var(--navy)}
 .lock button[disabled]{opacity:.6;cursor:progress}
 .lock-msg{min-height:24px;font-size:14.5px;color:#F0B9A6;margin-top:4px}
 .lock-msg.busy{color:rgba(247,246,242,.65)}
-.lock-foot{margin-top:30px;font-size:12.5px;line-height:1.8;color:rgba(247,246,242,.42)}
+.lock-foot{margin-top:30px;font-size:12.5px;line-height:1.8;color:rgba(247,246,242,.42);word-break:keep-all;padding:0 6px}
 
 /* ── app shell ───────────────────────────────── */
 .top{
