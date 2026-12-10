@@ -829,7 +829,8 @@
         if (t.from === 'cal' && t.text === tx && t.area !== name) { t.area = name; touched = true; }
       });
     }
-    saveState();
+    // 바로 저장한다 — 배지를 바꾸고 곸 기기를 닫아도 고른 영역이 남도록.
+    saveState(true);
     // 이미 그 날 할 일로 담아 둔 항목이 있으면 목록의 영역 태그까지 다시 그린다.
     if (touched) refreshPerf(); else calPaintArea(evId, areaId);
     toast('일정 영역을 바꿨습니다 — ' + calAreaLabel(areaId));
