@@ -950,6 +950,10 @@
     var key = weekKey(ws);
     var w = weekData(key);
     var iso = isoWeek(ws);
+    var wl = weekList(view.year);
+    var wIdx = -1;
+    for (var wi = 0; wi < wl.length; wi++) { if (wl[wi].key === key) { wIdx = wi; break; } }
+    var weekLabel = (wIdx >= 0 ? view.year : iso.year) + '년 ' + (wIdx >= 0 ? wIdx + 1 : iso.week) + '주차';
 
     var cores = w.core.map(function (c, i) {
       return [
@@ -975,7 +979,7 @@
     $('#view-week').innerHTML = [
       '<div class="picker">',
       '  <button class="navbtn" data-act="week-prev" aria-label="지난주">‹</button>',
-      '  <div class="cur">' + iso.year + '년 ' + iso.week + '주차<small>' + fmtMD(ws) + ' ~ ' + fmtMD(we) + '</small></div>',
+      '  <div class="cur">' + weekLabel + '<small>' + fmtMD(ws) + ' ~ ' + fmtMD(we) + '</small></div>',
       '  <button class="navbtn" data-act="week-next" aria-label="다음주">›</button>',
       '  <button class="today" data-act="week-this">이번 주</button>',
       '  <input type="date" data-act="week-jump" value="' + dateKey(ws) + '">',
