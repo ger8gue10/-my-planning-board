@@ -1273,7 +1273,7 @@
       '  <button class="today" data-act="day-this">오늘</button>',
       '  <input type="date" data-act="day-jump" value="' + key + '">',
       '</div>',
-      '<div class="day-grid">',
+      '<div class="day-grid' + (weekRef || monthRef ? '' : ' wide') + '">',
       '  <div class="card">',
       '    <div class="panel-head"><h2>' + fmtDate(d) + '</h2></div>',
       calDaySectionHTML(key),

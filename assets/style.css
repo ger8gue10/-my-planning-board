@@ -506,6 +506,7 @@ textarea.memo-area:focus{outline:2px solid var(--gold-soft);outline-offset:1px;b
 
 /* day */
 .day-grid{display:grid;grid-template-columns:1.35fr .65fr;gap:16px;align-items:start}
+.day-grid.wide{grid-template-columns:1fr}
 .side-card{background:#F8F5EC;border:1px solid var(--line);border-radius:var(--radius);padding:18px}
 .side-card h4{font-size:13px;letter-spacing:.1em;color:var(--gold);margin-bottom:10px;font-weight:700}
 .side-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px;font-size:14px;color:var(--ink)}
