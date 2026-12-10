@@ -276,7 +276,7 @@ main{max-width:none;margin:0;padding:0}
   content:"";position:absolute;left:7px;top:3px;width:5px;height:10px;
   border:2px solid var(--gold-soft);border-top:0;border-left:0;transform:rotate(42deg);
 }
-.check span{font-size:15.5px;line-height:1.55;padding-top:1px}
+.check span{font-size:15.5px;line-height:1.55;padding-top:1px;word-break:keep-all}
 .check.done span{color:#98A0A6;text-decoration:line-through;text-decoration-color:var(--gold-soft)}
 .check .del{margin-left:auto;border:0;background:none;color:#B9B2A3;font-size:16px;padding:2px 4px;border-radius:6px}
 .check .del:hover{color:var(--warn);background:#F6EDE8}
@@ -421,7 +421,7 @@ details.half .inner{padding-top:12px;display:flex;flex-direction:column;gap:12px
   content:"";position:absolute;left:6.5px;top:2.5px;width:5px;height:10px;
   border:2px solid var(--gold-soft);border-top:0;border-left:0;transform:rotate(42deg);
 }
-.row-item .txt{flex:1;font-size:15.5px;line-height:1.55;min-width:0;outline:none;padding:2px 0;border-radius:6px}
+.row-item .txt{flex:1;font-size:15.5px;line-height:1.55;min-width:0;outline:none;padding:2px 0;border-radius:6px;word-break:keep-all}
 .row-item .txt:focus{background:#fff;box-shadow:0 0 0 2px var(--gold-soft)}
 .row-item.done .txt{color:#98A0A6;text-decoration:line-through;text-decoration-color:var(--gold-soft)}
 .row-item .tag{
@@ -555,6 +555,7 @@ textarea.memo-area:focus{outline:2px solid var(--gold-soft);outline-offset:1px;b
 
 /* dream */
 .dream-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px;align-items:start}
+@media (min-width:1200px){.dream-grid{grid-template-columns:repeat(5,1fr)}}
 .dcol{background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);padding:18px;box-shadow:var(--shadow)}
 .dcol > h3{font-size:17px;color:var(--navy);display:flex;align-items:center;gap:8px;margin-bottom:2px}
 .dcol > h3 .cnt{margin-left:auto;font-size:12.5px;color:var(--muted);font-weight:600}
@@ -573,7 +574,7 @@ textarea.memo-area:focus{outline:2px solid var(--gold-soft);outline-offset:1px;b
   content:"";position:absolute;left:6px;top:2px;width:4px;height:8px;
   border:2px solid var(--gold-soft);border-top:0;border-left:0;transform:rotate(42deg);
 }
-.ditem .txt{font-size:14px;line-height:1.55;flex:1;outline:none;border-radius:5px;min-width:0}
+.ditem .txt{font-size:14px;line-height:1.55;flex:1;outline:none;border-radius:5px;min-width:0;word-break:keep-all}
 .ditem .txt:focus{background:#fff;box-shadow:0 0 0 2px var(--gold-soft)}
 .ditem.done .txt{color:#9AA1A6;text-decoration:line-through;text-decoration-color:var(--gold-soft)}
 .ditem .del{border:0;background:none;color:#C6BFB0;font-size:14px;padding:0 3px}
