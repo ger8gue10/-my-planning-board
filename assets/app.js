@@ -150,7 +150,8 @@
       months: {}, weeks: {}, days: {},
       dreams: { done: {}, text: {}, hidden: {}, extra: {} },
       finance: {},
-      perf: { done: {}, text: {}, extra: {}, hidden: {} },
+      content: { done: {}, text: {}, hidden: {}, extra: {}, rtext: {}, rhours: {} },
+      perf: { done: {}, text: {}, extra: {}, hidden: {}, hours: {}, weekLimit: 40 },
       customGoals: [],
       lifeLinks: {},
       life: null,
@@ -185,11 +186,19 @@
     s.dreams.hidden = s.dreams.hidden || {};
     s.dreams.extra = s.dreams.extra || {};
     s.finance = s.finance || {};
+    // 콘텐츠 발행 체크리스트: 예전 저장 기록에는 이 칸이 없으므로 여기서 더해 준다.
+    // 지운 기본 항목은 hidden 에 남겨 두어 다시 살아나지 않게 한다.
+    s.content = (s.content && typeof s.content === 'object') ? s.content : {};
+    ['done', 'text', 'hidden', 'extra', 'rtext', 'rhours'].forEach(function (k) {
+      if (!s.content[k] || typeof s.content[k] !== 'object') s.content[k] = {};
+    });
     s.perf = s.perf || {};
     s.perf.done = s.perf.done || {};
     s.perf.text = s.perf.text || {};
     s.perf.extra = s.perf.extra || {};
     s.perf.hidden = s.perf.hidden || {};
+    s.perf.hours = (s.perf.hours && typeof s.perf.hours === 'object') ? s.perf.hours : {};
+    if (typeof s.perf.weekLimit !== 'number' || s.perf.weekLimit < 0) s.perf.weekLimit = 40;
     s.customGoals = Array.isArray(s.customGoals) ? s.customGoals : [];
     s.lifeLinks = s.lifeLinks || {};
     s.life = seedLifeIfNeeded(s.life);
@@ -334,6 +343,73 @@
     return d;
   }
 
+  /* ───────────── domain: content publishing (채널 + 키워드 한 줄) ─────────────
+     기본 항목은 PLAN.content 에 있고, 체크·문구·지움은 STATE.content 에만 둔다.
+     기본 항목을 지우면 hidden 에 표시해 다시 나타나지 않게 한다. */
+  function contentPlan() { return (PLAN && PLAN.content) || {}; }
+  function contentChannel(ch) {
+    var c = (contentPlan().channels || {})[ch];
+    return c || { icon: '📣', name: '콘텐츠' };
+  }
+  function contentTag(ch) { var c = contentChannel(ch); return c.icon + ' ' + c.name; }
+  function contentStore() {
+    if (!STATE.content || typeof STATE.content !== 'object') STATE.content = {};
+    var c = STATE.content;
+    ['done', 'text', 'hidden', 'extra', 'rtext'].forEach(function (k) {
+      if (!c[k] || typeof c[k] !== 'object') c[k] = {};
+    });
+    return c;
+  }
+  function contentDone(id) { return !!contentStore().done[id]; }
+  function contentDayItems(dayKey) {
+    var st = contentStore();
+    var base = ((contentPlan().days || {})[dayKey] || []).filter(function (it) {
+      return !st.hidden[it.id];
+    }).map(function (it) {
+      var over = st.text[it.id];
+      return { id: it.id, ch: it.ch, text: (typeof over === 'string' && over) ? over : it.text, base: true };
+    });
+    var extra = (st.extra[dayKey] || []).map(function (it) {
+      return { id: it.id, ch: it.ch, text: it.text, base: false };
+    });
+    return base.concat(extra);
+  }
+  function contentRoutine(wk) {
+    var st = contentStore();
+    return (contentPlan().weekRoutine || []).map(function (it) {
+      var k = wk + '|' + it.id;
+      return {
+        id: it.id, ch: it.ch, hint: it.hint || '',
+        text: typeof st.rtext[k] === 'string' ? st.rtext[k] : (it.text || ''),
+        hours: typeof st.rhours[k] === 'number' ? st.rhours[k] : (Number(it.hours) || 0),
+        done: !!st.done[k]
+      };
+    });
+  }
+  function contentWeekItems(ws) {
+    var out = [];
+    for (var i = 0; i < 7; i++) {
+      var d = addDays(ws, i);
+      out.push({ date: d, key: dateKey(d), items: contentDayItems(dateKey(d)) });
+    }
+    return out;
+  }
+  function contentRate(ws) {
+    var done = 0, total = 0;
+    contentWeekItems(ws).forEach(function (x) {
+      x.items.forEach(function (it) { total++; if (contentDone(it.id)) done++; });
+    });
+    contentRoutine(weekKey(ws)).forEach(function (it) { total++; if (it.done) done++; });
+    return { done: done, total: total, pct: total ? Math.round(done / total * 100) : 0 };
+  }
+  function contentChannelOptions(sel) {
+    var chs = contentPlan().channels || {};
+    return Object.keys(chs).map(function (k) {
+      return '<option value="' + esc(k) + '"' + (k === sel ? ' selected' : '') + '>' +
+        esc(chs[k].icon + ' ' + chs[k].name) + '</option>';
+    }).join('');
+  }
+
   /* ───────────── domain: years, areas ───────────── */
   function areaStore(year) {
     if (!STATE.areas[year]) STATE.areas[year] = {};
@@ -379,12 +455,43 @@
   }
   function goalTodos(g) {
     var list = (g.todos || []).map(function (t) {
-      return { id: t.id, text: STATE.perf.text[g.id + '|' + t.id] || t.text, cycle: t.cycle, base: true };
+      return { id: t.id, text: STATE.perf.text[g.id + '|' + t.id] || t.text, cycle: t.cycle, hours: perfHours(g.id, t), base: true };
     }).filter(function (t) { return !STATE.perf.hidden[g.id + '|' + t.id]; });
     (STATE.perf.extra[g.id] || []).forEach(function (t) {
-      list.push({ id: t.id, text: t.text, cycle: t.cycle, base: false });
+      list.push({ id: t.id, text: t.text, cycle: t.cycle, hours: Number(t.hours) || 0, base: false });
     });
     return list;
+  }
+  // 할 일 1회에 드는 예상 시간(시간 단위). 기본값은 plan.json 의 hours, 고친 값은 STATE.perf.hours.
+  function perfHours(gid, t) {
+    var o = STATE.perf.hours && STATE.perf.hours[gid + '|' + t.id];
+    if (typeof o === 'number') return o;
+    return Number(t.hours) || 0;
+  }
+  function fmtHours(h) {
+    var n = Math.round((Number(h) || 0) * 100) / 100;
+    return n % 1 ? String(n) : String(n);
+  }
+  function weekLimitHours() {
+    var v = STATE.perf && STATE.perf.weekLimit;
+    return typeof v === 'number' && v >= 0 ? v : 40;
+  }
+  // 주간 반복 To-Do + 이번 주 콘텐츠 루틴의 예상 시간을 모아 큰 것부터 정렬합니다.
+  function weekLoadList() {
+    var out = [];
+    allGoals().forEach(function (g) {
+      goalTodos(g).forEach(function (t) {
+        if (t.cycle === 'week' && t.hours > 0) out.push({ label: t.text, hours: t.hours });
+      });
+    });
+    contentRoutine(weekKey(new Date())).forEach(function (it) {
+      if (it.hours > 0) out.push({ label: contentTag(it.ch) + (it.text ? ' · ' + it.text : ''), hours: it.hours });
+    });
+    return out.sort(function (a, b) { return b.hours - a.hours; });
+  }
+  function weekLoadHours(list) {
+    var l = list || weekLoadList();
+    return Math.round(l.reduce(function (a, x) { return a + x.hours; }, 0) * 10) / 10;
   }
   function perfKey(gid, period, tid) { return gid + '|' + period + '|' + tid; }
   function perfDone(gid, period, tid) { return !!STATE.perf.done[perfKey(gid, period, tid)]; }
@@ -440,6 +547,7 @@
         '  <input type="checkbox" data-act="perf-toggle" data-goal="' + g.id + '" data-todo="' + i.t.id + '" data-period="' + i.period + '" data-cycle="' + i.cycle + '" ' + (done ? 'checked' : '') + '>',
         '  <span class="txt" contenteditable="true" data-act="perf-text" data-goal="' + g.id + '" data-todo="' + i.t.id + '" data-base="' + (i.t.base ? 1 : 0) + '">' + esc(i.t.text) + '</span>',
         '  <span class="tag">' + (i.cycle === 'week' ? '주' : '월') + '</span>',
+        '  <label class="hrs" title="한 번에 드는 예상 시간"><input type="number" min="0" step="0.25" inputmode="decimal" data-act="perf-hours" data-goal="' + g.id + '" data-todo="' + i.t.id + '" data-base="' + (i.t.base ? 1 : 0) + '" value="' + fmtHours(i.t.hours) + '"><span>h</span></label>',
         i.t.base ? '' : '  <button class="del" data-act="perf-del" data-goal="' + g.id + '" data-todo="' + i.t.id + '" aria-label="삭제">×</button>',
         '</div>'
       ].join('');
@@ -453,7 +561,7 @@
     var extra = rowsScope.type === 'month' && weekly.length ? '<div class="gp-week">주간 항목 ' + weeklyDone + ' / ' + weekly.length + ' 완료</div>' : '';
     var parent = goalParentLabel(g);
     return [
-      '<article class="card perf-goal">',
+      '<article class="card perf-goal" style="' + areaVarsByName(g.area) + '">',
       '  <div class="gp-head"><h3>' + esc(g.label) + '</h3><span class="pct">' + r.pct + '<small>%</small></span></div>',
       '  <div class="gp-sub">' + esc(g.sub || '') + (g.area ? ' · ' + esc(g.area) : '') + '</div>',
       parent ? '  <div class="gp-parent">↳ ' + esc(parent) + '</div>' : '',
@@ -590,6 +698,10 @@
     if (!goals.length) return null;
     return avg(goals.map(function (g) { return perfRate(g, monthScope(currentMonthKey())).pct; }));
   }
+  function lifeItemColor(id) {
+    var goals = lifeLinksFor(id).map(goalById).filter(Boolean);
+    return goals.length ? areaColorByName(goals[0].area) : null;
+  }
 
   /* ───────────── domain: finance ───────────── */
   function finMonth(key) {
@@ -648,6 +760,32 @@
     for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
     return null;
   }
+  /* ── 영역 컬러: 일/직업 노랑 · 가정/재정 핑크 · 자기개발 파랑 · 건강 초록 · 봉사/신앙 보라 · 영적 청록 ── */
+  var AREA_FALLBACK = { main: '#C8A24A', bg: '#F3E9D2', text: '#8F6B2C' };
+  function areaColor(id) {
+    var list = PLAN.yearly.areas || [];
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i].color || AREA_FALLBACK;
+    return AREA_FALLBACK;
+  }
+  function areaColorByName(name) {
+    if (!name) return null;
+    var list = PLAN.yearly.areas || [];
+    var n = String(name).replace(/\s/g, '');
+    for (var i = 0; i < list.length; i++) {
+      var an = String(list[i].name || '').replace(/\s/g, '');
+      if (an && (an === n || an.indexOf(n) >= 0 || n.indexOf(an) >= 0)) return areaColor(list[i].id);
+    }
+    return null;
+  }
+  function areaVars(c) {
+    if (!c) c = AREA_FALLBACK;
+    return '--ac:' + c.main + ';--acbg:' + c.bg + ';--actx:' + c.text;
+  }
+  function areaVarsByName(name) { return areaVars(areaColorByName(name)); }
+  function areaTagHTML(name) {
+    if (!name) return '';
+    return '<span class="atag" style="background:' + esc(areaColorByName(name).bg) + ';color:' + esc(areaColorByName(name).text) + '">' + esc(name) + '</span>';
+  }
   function calTimeText(e) {
     if (e.allDay || !e.startTime) return '종일';
     return e.startTime + (e.endTime ? '~' + e.endTime : '');
@@ -666,8 +804,9 @@
   function calRowHTML(e, dayKey) {
     var a = calAreaInfo(e.area);
     var added = calTaskAdded(e, dayKey);
+    var c = a ? areaColor(a.id) : null;
     return [
-      '<div class="cal-row' + (e.allDay ? ' allday' : '') + '">',
+      '<div class="cal-row' + (e.allDay ? ' allday' : '') + '"' + (c ? ' style="' + areaVars(c) + '"' : '') + '>',
       '  <span class="ct">' + esc(calTimeText(e)) + '</span>',
       '  <span class="cn">' + esc(e.title) + (e.place ? '<em>' + esc(e.place) + '</em>' : '') + '</span>',
       '  <span class="cbadge"' + (a ? ' title="' + esc(a.name) + '"' : '') + '>' +
@@ -739,7 +878,8 @@
     var dd = dayData(dayKey);
     var text = calTaskText(ev);
     if (dd.tasks.some(function (t) { return t.text === text; })) { toast('이미 그 날 할 일에 있습니다'); return; }
-    dd.tasks.push({ id: 't' + uid(), text: text, done: false, from: 'cal' });
+    var info = calAreaInfo(ev.area);
+    dd.tasks.push({ id: 't' + uid(), text: text, done: false, from: 'cal', area: info ? info.name : '' });
     saveState(); refreshPerf();
     toast('그 날 할 일에 담았습니다');
   }
@@ -990,7 +1130,7 @@
       var acts = areaActions(a, view.year);
       var done = acts.filter(function (i) { return st.done[i.id]; }).length;
       var pct = acts.length ? Math.round(done / acts.length * 100) : 0;
-      return '<div class="mini"><span>' + esc(a.name) + '</span><span class="bar"><i style="width:' + pct + '%"></i></span><span>' + pct + '%</span></div>';
+      return '<div class="mini" style="' + areaVars(areaColor(a.id)) + '"><span>' + esc(a.name) + '</span><span class="bar"><i style="width:' + pct + '%"></i></span><span>' + pct + '%</span></div>';
     }).join('');
     return [
       '<article class="card summary">',
@@ -1039,7 +1179,7 @@
     ].join('\n') : '';
 
     return [
-      '<article class="card area">',
+      '<article class="card area" style="' + areaVars(areaColor(a.id)) + '">',
       '  <div class="area-top"><span class="ico">' + a.icon + '</span><h3>' + esc(a.name) + '</h3><span class="pct">' + pct + '<small>%</small></span></div>',
       '  <div class="bar"><i style="width:' + pct + '%"></i></div>',
       '  <div><div class="label">목표</div><div class="chips">' + (a.goals || []).map(function (g) { return '<span class="chip gold">' + esc(g) + '</span>'; }).join('') + '</div></div>',
@@ -1094,8 +1234,11 @@
 
   /* ───────────── performance section ───────────── */
   function perfSummaryHTML(wk, mo, annual) {
+    var load = weekLoadHours();
+    var limit = weekLimitHours();
     var cells = [
-      '<div class="perf-big"><span class="k">이 주 전체 수행률</span><b>' + wk.pct + '<small>%</small></b><div class="bar lg"><i style="width:' + wk.pct + '%"></i></div><span class="s">' + wk.done + ' / ' + wk.total + ' 항목</span></div>',
+      '<div class="perf-big"><span class="k">이 주 전체 수행률</span><b>' + wk.pct + '<small>%</small></b><div class="bar lg"><i style="width:' + wk.pct + '%"></i></div><span class="s">' + wk.done + ' / ' + wk.total + ' 항목</span>' +
+        '<span class="s wk-load' + (load > limit ? ' over' : '') + '">주간 예상 ' + fmtHours(load) + '시간 / 한도 ' + fmtHours(limit) + '시간</span></div>',
       '<div class="perf-big"><span class="k">이 달 전체 수행률</span><b>' + mo.pct + '<small>%</small></b><div class="bar lg"><i style="width:' + mo.pct + '%"></i></div><span class="s">' + mo.done + ' / ' + mo.total + ' 항목</span></div>'
     ];
     if (annual) cells.push('<div class="perf-big wide"><span class="k">' + view.year + '년 전체 수행률</span><b>' + annual.pct + '<small>%</small></b><div class="bar lg"><i style="width:' + annual.pct + '%"></i></div><span class="s">' + annual.done + ' / ' + annual.total + ' 항목 · 주간·월간 To-Do 합산</span></div>');
@@ -1122,14 +1265,21 @@
   /* ───────────── month ───────────── */
   function weekPerfHTML(ws) {
     var all = perfAll(weekScope(ws));
+    var load = weekLoadHours(weekLoadList());
+    var limit = weekLimitHours();
+    var over = load > limit;
     return [
       '<section class="card" style="margin-top:14px">',
       '  <div class="sec-head"><h2>이 주 목표 To-Do</h2><span class="aside">수행률 ' + all.pct + '% · ' + all.done + '/' + all.total + '</span></div>',
-      '  <div class="bar lg" style="margin-bottom:16px"><i style="width:' + all.pct + '%"></i></div>',
+      '  <div class="bar lg" style="margin-bottom:10px"><i style="width:' + all.pct + '%"></i></div>',
+      '  <div class="wk-load' + (over ? ' over' : '') + '">주간 예상 ' + fmtHours(load) + '시간 / 한도 ' + fmtHours(limit) + '시간' +
+        (over ? ' · 한도를 ' + fmtHours(Math.round((load - limit) * 10) / 10) + '시간 넘었습니다' : '') + '</div>',
       allGoals().map(function (g) {
         var r = perfRate(g, weekScope(ws));
         var parent = goalParentLabel(g);
+        var sameName = g.area && String(g.area).replace(/\s/g, '') === String(g.label).replace(/\s/g, '');
         return '<div class="perf-group"><div class="pg-head"><h4>' + esc(g.label) + '</h4>' +
+          (g.area && !sameName ? areaTagHTML(g.area) : '') +
           (parent ? '<span class="pg-parent">' + esc(parent) + '</span>' : '') +
           '<span class="pg-pct">' + r.pct + '%</span></div>' + perfRowsHTML(g, weekScope(ws), 'week') + '</div>';
       }).join(''),
@@ -1190,7 +1340,7 @@
         '<div class="row-item ' + (it.done ? 'done' : '') + '">',
         '  <input type="checkbox" data-act="toggle-month" data-id="' + it.id + '" ' + (it.done ? 'checked' : '') + '>',
         '  <span class="txt" contenteditable="true" data-act="month-item-text" data-id="' + it.id + '">' + esc(it.text) + '</span>',
-        it.area ? '<span class="tag">' + esc(it.area) + '</span>' : '',
+        it.area ? '<span class="tag" style="background:' + esc((areaColorByName(it.area) || AREA_FALLBACK).bg) + ';color:' + esc((areaColorByName(it.area) || AREA_FALLBACK).text) + '">' + esc(it.area) + '</span>' : '',
         '  <button class="del" data-act="del-month" data-id="' + it.id + '" aria-label="삭제">×</button>',
         '</div>'
       ].join('');
@@ -1198,7 +1348,7 @@
 
     var groups = PLAN.yearly.areas.map(function (a) {
       var chips = [].concat(a.actions || [], (a.second && a.second.actions) || []).filter(function (v, i, arr) { return arr.indexOf(v) === i; });
-      return '<div class="grp"><div class="gn">' + esc(a.name) + '</div><div class="chips">' +
+      return '<div class="grp" style="' + areaVars(areaColor(a.id)) + '"><div class="gn">' + esc(a.name) + '</div><div class="chips">' +
         chips.map(function (t) { return '<button class="chip" data-act="pick-plan" data-text="' + esc(t) + '" data-area="' + esc(a.name) + '">' + esc(t) + '</button>'; }).join('') +
         '</div></div>';
     }).join('');
@@ -1229,6 +1379,75 @@
       '</div>',
       calMonthHTML(key),
       monthPerfHTML(key)
+    ].join('\n');
+  }
+
+  /* ───────────── content checklist (day / week) ───────────── */
+  function contentRowHTML(it, dayKey) {
+    var done = contentDone(it.id);
+    return [
+      '<div class="row-item ' + (done ? 'done' : '') + '">',
+      '  <input type="checkbox" data-act="cont-toggle" data-id="' + esc(it.id) + '" data-date="' + esc(dayKey) + '" ' + (done ? 'checked' : '') + '>',
+      '  <span class="tag ctag">' + esc(contentTag(it.ch)) + '</span>',
+      '  <span class="txt" contenteditable="true" data-act="cont-text" data-id="' + esc(it.id) + '" data-date="' + esc(dayKey) + '" data-base="' + (it.base ? 1 : 0) + '">' + esc(it.text) + '</span>',
+      '  <button class="del" data-act="cont-del" data-id="' + esc(it.id) + '" data-date="' + esc(dayKey) + '" data-base="' + (it.base ? 1 : 0) + '" aria-label="삭제">×</button>',
+      '</div>'
+    ].join('');
+  }
+
+  function contentDaySectionHTML(dayKey) {
+    var items = contentDayItems(dayKey);
+    var doneN = items.filter(function (it) { return contentDone(it.id); }).length;
+    return [
+      '<div class="field cont-field">',
+      '  <div class="label"><span>📣 오늘 콘텐츠</span> <span class="hint">' +
+        (items.length ? '채널 + 키워드 한 줄 · ' + doneN + '/' + items.length + ' 완료' : '채널 + 키워드 한 줄') + '</span></div>',
+      items.length
+        ? '  <div class="list">' + items.map(function (it) { return contentRowHTML(it, dayKey); }).join('') + '</div>'
+        : '  <p class="empty">오늘 예정된 콘텐츠가 없습니다. 아래에 한 줄 적어 두세요.</p>',
+      '  <div class="add-row cont-add-row">',
+      '    <select id="contCh" aria-label="채널">' + contentChannelOptions('blog') + '</select>',
+      '    <input type="text" id="contAdd" placeholder="제목·키워드 한 줄 (예: 소거는 삭제가 아닙니다)">',
+      '    <button class="btn" data-act="cont-add" data-date="' + esc(dayKey) + '">추가</button>',
+      '  </div>',
+      '</div>'
+    ].join('\n');
+  }
+
+  function contentWeekHTML(ws) {
+    var wk = weekKey(ws);
+    var r = contentRate(ws);
+    var todayK = dateKey(new Date());
+    var withItems = contentWeekItems(ws).filter(function (x) { return x.items.length; });
+    var body = withItems.length ? withItems.map(function (x) {
+      return [
+        '<div class="cont-day' + (x.key === todayK ? ' today' : '') + '">',
+        '  <div class="cont-day-h">' + (x.date.getMonth() + 1) + '/' + x.date.getDate() + ' <span>' + WD[x.date.getDay()] + '</span></div>',
+        '  <div class="list">' + x.items.map(function (it) { return contentRowHTML(it, x.key); }).join('') + '</div>',
+        '</div>'
+      ].join('');
+    }).join('') : '<p class="empty">이 주에는 아직 예정된 콘텐츠가 없습니다. 일간 화면에서 하루에 한 줄씩 넣어 보세요.</p>';
+
+    var routine = contentRoutine(wk).map(function (it) {
+      return [
+        '<div class="cont-rt ' + (it.done ? 'done' : '') + '">',
+        '  <input type="checkbox" data-act="contr-toggle" data-id="' + esc(it.id) + '" data-week="' + esc(wk) + '" ' + (it.done ? 'checked' : '') + '>',
+        '  <span class="tag ctag">' + esc(contentTag(it.ch)) + '</span>',
+        '  <input type="text" class="rtx" data-act="contr-text" data-id="' + esc(it.id) + '" data-week="' + esc(wk) + '" value="' + esc(it.text) + '" placeholder="' + esc(it.hint || '이번 주 키워드 한 줄') + '">',
+        '  <label class="hrs" title="이번 주 예상 시간"><input type="number" min="0" step="0.25" inputmode="decimal" data-act="contr-hours" data-id="' + esc(it.id) + '" data-week="' + esc(wk) + '" value="' + fmtHours(it.hours) + '"><span>h</span></label>',
+        '</div>'
+      ].join('');
+    }).join('');
+
+    return [
+      '<section class="card cont-card" style="margin-top:14px">',
+      '  <div class="sec-head"><h2>📣 이 주 콘텐츠</h2><span class="aside">' + r.done + ' / ' + r.total + ' 완료 · ' + fmtMD(ws) + '~' + fmtMD(addDays(ws, 6)) + '</span></div>',
+      '  <div class="cont-days">' + body + '</div>',
+      '  <div class="cont-routine">',
+      '    <div class="label"><span>채널별 주간 루틴</span> <span class="hint">이번 주 키워드를 적고 체크합니다</span></div>',
+      routine,
+      '  </div>',
+      '</section>'
     ].join('\n');
   }
 
@@ -1279,6 +1498,7 @@
       '  <div class="core3">' + cores + '</div>',
       '</div>',
       calWeekHTML(ws),
+      contentWeekHTML(ws),
       '<div class="card" style="margin-top:14px">',
       '  <div class="sec-head"><h2>주 1회 명상·심리 셀프 점검</h2><span class="aside">' + (w.check.done ? '이 주 완료' : '아직 남음') + '</span></div>',
       '  <label class="check ' + (w.check.done ? 'done' : '') + '"><input type="checkbox" data-act="week-check" ' + (w.check.done ? 'checked' : '') + '><span>이번 주 점검을 마쳤습니다 · 15분</span></label>',
@@ -1307,6 +1527,7 @@
         '<div class="row-item ' + (t.done ? 'done' : '') + '">',
         '  <input type="checkbox" data-act="task-toggle" data-id="' + t.id + '" ' + (t.done ? 'checked' : '') + '>',
         '  <span class="txt" contenteditable="true" data-act="task-text" data-id="' + t.id + '">' + esc(t.text) + '</span>',
+        t.area ? '  <span class="tag" style="background:' + esc((areaColorByName(t.area) || AREA_FALLBACK).bg) + ';color:' + esc((areaColorByName(t.area) || AREA_FALLBACK).text) + '">' + esc(t.area) + '</span>' : '',
         '  <button class="del" data-act="task-del" data-id="' + t.id + '" aria-label="삭제">×</button>',
         '</div>'
       ].join('');
@@ -1343,6 +1564,7 @@
       '    <div class="field"><div class="label">오늘 할 일</div><div class="list" id="dayList">' + tasks + '</div>',
       '      <div class="add-row"><input type="text" id="dayAdd" placeholder="할 일을 적고 Enter"><button class="btn" data-act="task-add">추가</button></div>',
       '    </div>',
+      contentDaySectionHTML(key),
       '    <div class="field"><div class="label">오늘의 메모</div><textarea class="memo-area" data-act="day-memo" placeholder="오늘의 한 줄, 결정, 감사">' + esc(day.memo) + '</textarea></div>',
       '  </div>',
       '  <aside>' + weekRef + monthRef + '</aside>',
@@ -1388,11 +1610,12 @@
     var editing = view.lifeEdit === d.id;
     var body = r.items.length ? r.items.map(function (it) {
       var rate = lifeItemRate(it.id);
+      var lc = lifeItemColor(it.id);
       return [
         '<div class="li">',
         '  <span class="t" contenteditable="true" spellcheck="false" data-act="life-item-text" data-id="' + esc(it.id) + '">' + esc(it.text) + '</span>',
         rate !== null
-          ? '  <span class="lr"><i style="width:' + rate + '%"></i></span><b class="lp">' + rate + '%</b>'
+          ? '  <span class="lr"' + (lc ? ' style="' + areaVars(lc) + '"' : '') + '><i style="width:' + rate + '%"></i></span><b class="lp"' + (lc ? ' style="color:' + esc(lc.text) + '"' : '') + '>' + rate + '%</b>'
           : '  <button class="ladd" data-act="life-goal" data-item="' + esc(it.id) + '" title="2027 목표로 연결">＋ 목표</button>',
         '  <button class="lidel no-print" data-act="life-item-del" data-dec="' + esc(d.id) + '" data-id="' + esc(it.id) + '" aria-label="항목 삭제" title="항목 삭제">×</button>',
         '</div>'
@@ -1896,11 +2119,18 @@
     var weekly = goals.reduce(function (a, g) {
       return a + goalTodos(g).filter(function (t) { return t.cycle === 'week'; }).length;
     }, 0);
-    if (weekly > 12) {
-      items.push({ type: 'warn', title: '주간 할 일이 과부하 상태입니다', detail: '매주 반복되는 To-Do가 ' + weekly + '개입니다. 12개 이하로 줄이고 이 주의 핵심 3가지를 남겨 보세요.', act: 'goto-week', btn: '주간' });
-    } else {
-      items.push({ type: 'ok', title: '주간 반복 할 일 ' + weekly + '개', detail: '감당 가능한 범위입니다. 이 주의 핵심 3가지와 함께 쓰면 좋습니다.' });
-    }
+    var loadList = weekLoadList();
+    var load = weekLoadHours(loadList);
+    var limit = weekLimitHours();
+    var top = loadList.slice(0, 3).map(function (x) { return x.label + ' ' + fmtHours(x.hours) + 'h'; }).join(' · ');
+    items.push({
+      type: load > limit ? 'warn' : 'ok',
+      title: '주간 총 예상 시간 ' + fmtHours(load) + '시간 / 한도 ' + fmtHours(limit) + '시간',
+      detail: load > limit
+        ? '한도를 ' + fmtHours(Math.round((load - limit) * 10) / 10) + '시간 넘었습니다. 가장 큰 항목 — ' + (top || '없음') + '. 시간을 줄이거나 다음 주로 옮겨 보세요.'
+        : '여유 ' + fmtHours(Math.round((limit - load) * 10) / 10) + '시간. 주간 반복 할 일 ' + weekly + '개 · 가장 큰 항목 — ' + (top || '없음') + '.',
+      act: 'goto-week', btn: '주간'
+    });
 
     var cost = monthlyPlanCost();
     var income = 0;
@@ -1952,6 +2182,12 @@
       '  <div class="msum"><b>' + yr.pct + '%</b>' + view.year + ' 진행률</div>',
       '  <div class="msum"><b>' + d.goals + '</b>목표 · 주간 To-Do ' + d.weekly + '</div>',
       '  <div class="msum"><b>' + d.warns + '</b>주의 항목</div>',
+      '</div>',
+      '<div class="wk-limit">',
+      '  <span>주간 한도</span>',
+      '  <input type="number" min="0" step="1" inputmode="decimal" data-act="week-limit" value="' + fmtHours(weekLimitHours()) + '" aria-label="주간 한도 시간">',
+      '  <span>시간</span>',
+      '  <em>할 일마다 붙은 예상 시간을 더해 한도와 비교합니다.</em>',
       '</div>'
     ].join('');
     var cards = d.items.map(function (it) {
@@ -2010,9 +2246,27 @@
       if (!todos.length) return;
       L.push('- ' + g.label);
       todos.forEach(function (t) {
-        L.push('  ' + (perfDone(g.id, weekKey(new Date()), t.id) ? '[x]' : '[ ]') + ' ' + t.text);
+        L.push('  ' + (perfDone(g.id, weekKey(new Date()), t.id) ? '[x]' : '[ ]') + ' ' + t.text + ' (' + fmtHours(t.hours) + 'h)');
       });
     });
+    L.push('- 주간 총 예상 시간: ' + fmtHours(weekLoadHours()) + '시간 / 한도 ' + fmtHours(weekLimitHours()) + '시간 (콘텐츠 주간 루틴 포함)');
+    L.push('');
+    L.push('■ 이 주 콘텐츠 (채널 + 키워드)');
+    var cws = mondayOf(new Date());
+    var anyContent = false;
+    contentWeekItems(cws).forEach(function (x) {
+      x.items.forEach(function (it) {
+        anyContent = true;
+        L.push('- ' + (x.date.getMonth() + 1) + '/' + x.date.getDate() + ' ' + contentTag(it.ch) + ': ' +
+          (contentDone(it.id) ? '[x] ' : '[ ] ') + it.text);
+      });
+    });
+    contentRoutine(weekKey(cws)).forEach(function (it) {
+      if (!it.text) return;
+      anyContent = true;
+      L.push('- 주간 루틴 ' + contentTag(it.ch) + ': ' + (it.done ? '[x] ' : '[ ] ') + it.text);
+    });
+    if (!anyContent) L.push('(아직 비어 있음)');
     L.push('');
     var fy = Number(currentMonthKey().slice(0, 4));
     var yf = yearFin(fy);
@@ -2079,6 +2333,32 @@
     d.tasks.push({ id: 't' + uid(), text: v, done: false });
     input.value = '';
     saveState(); renderDay();
+  }
+  function addContentItem(dayKey) {
+    var input = $('#contAdd');
+    if (!input || !dayKey) return;
+    var v = input.value.trim();
+    if (!v) return;
+    var sel = $('#contCh');
+    var c = contentStore();
+    if (!c.extra[dayKey]) c.extra[dayKey] = [];
+    c.extra[dayKey].push({ id: 'cx' + uid(), ch: (sel && sel.value) || 'blog', text: v });
+    input.value = '';
+    saveState();
+    renderDay();
+  }
+  function delContentItem(id, dayKey, isBase) {
+    var c = contentStore();
+    if (isBase) {
+      c.hidden[id] = true;
+      delete c.done[id];
+      delete c.text[id];
+    } else {
+      c.extra[dayKey] = (c.extra[dayKey] || []).filter(function (x) { return x.id !== id; });
+      delete c.done[id];
+    }
+    saveState();
+    if (view.sub === 'week') renderWeek(); else renderDay();
   }
   function setYear(y) {
     if (STATE.years.indexOf(y) < 0) return;
@@ -2348,6 +2628,10 @@
       setSub('day');
     } else if (act === 'task-add') {
       addTask();
+    } else if (act === 'cont-add') {
+      addContentItem(t.getAttribute('data-date'));
+    } else if (act === 'cont-del') {
+      delContentItem(t.getAttribute('data-id'), t.getAttribute('data-date'), t.getAttribute('data-base') === '1');
     } else if (act === 'task-del') {
       var dd = dayData(dateKey(view.day));
       var tid = t.getAttribute('data-id');
@@ -2356,7 +2640,7 @@
     } else if (act === 'perf-add') {
       var gid = t.getAttribute('data-goal');
       if (!STATE.perf.extra[gid]) STATE.perf.extra[gid] = [];
-      STATE.perf.extra[gid].push({ id: 'px' + uid(), text: '새 할 일', cycle: t.getAttribute('data-cycle') || 'week' });
+      STATE.perf.extra[gid].push({ id: 'px' + uid(), text: '새 할 일', cycle: t.getAttribute('data-cycle') || 'week', hours: 0.5 });
       saveState(); refreshPerf();
     } else if (act === 'perf-del') {
       var gid2 = t.getAttribute('data-goal'), pid = t.getAttribute('data-todo');
@@ -2481,9 +2765,38 @@
       var day = dayData(dateKey(view.day));
       var task = day.tasks.filter(function (x) { return x.id === t.getAttribute('data-id'); })[0];
       if (task) { task.done = t.checked; saveState(); renderDay(); }
+    } else if (act === 'cont-toggle') {
+      var cc = contentStore();
+      var ci = t.getAttribute('data-id');
+      if (t.checked) cc.done[ci] = true; else delete cc.done[ci];
+      saveState();
+      if (view.sub === 'week') renderWeek(); else renderDay();
+    } else if (act === 'contr-toggle') {
+      var cw = contentStore();
+      var ck = t.getAttribute('data-week') + '|' + t.getAttribute('data-id');
+      if (t.checked) cw.done[ck] = true; else delete cw.done[ck];
+      saveState(); renderWeek();
     } else if (act === 'perf-toggle') {
       perfSet(t.getAttribute('data-goal'), t.getAttribute('data-period'), t.getAttribute('data-todo'), t.checked);
       saveState(); refreshPerf();
+    } else if (act === 'perf-hours') {
+      var hg = t.getAttribute('data-goal'), ht = t.getAttribute('data-todo');
+      var hv = Math.max(0, Number(String(t.value).replace(',', '.')) || 0);
+      if (!STATE.perf.hours) STATE.perf.hours = {};
+      if (t.getAttribute('data-base') === '1') {
+        STATE.perf.hours[hg + '|' + ht] = hv;
+      } else {
+        (STATE.perf.extra[hg] || []).forEach(function (x) { if (x.id === ht) x.hours = hv; });
+      }
+      saveState(); refreshPerf();
+    } else if (act === 'contr-hours') {
+      var chk = t.getAttribute('data-week') + '|' + t.getAttribute('data-id');
+      var chv = Math.max(0, Number(String(t.value).replace(',', '.')) || 0);
+      contentStore().rhours[chk] = chv;
+      saveState(); renderWeek();
+    } else if (act === 'week-limit') {
+      STATE.perf.weekLimit = Math.max(0, Number(String(t.value).replace(',', '.')) || 0);
+      saveState(); renderCheck();
     } else if (act === 'dream-toggle') {
       var did = t.getAttribute('data-id');
       if (t.checked) STATE.dreams.done[did] = true; else delete STATE.dreams.done[did];
@@ -2523,6 +2836,10 @@
       saveState();
     } else if (act === 'week-note') {
       weekData(weekKey(view.weekStart)).check.note = t.value;
+      saveState();
+    } else if (act === 'contr-text') {
+      var cs = contentStore();
+      cs.rtext[t.getAttribute('data-week') + '|' + t.getAttribute('data-id')] = t.value;
       saveState();
     } else if (act === 'stamp-note') {
       weekData(t.getAttribute('data-week')).check.note = t.value;
@@ -2566,6 +2883,16 @@
       var md = STATE.months[view.monthKey];
       var it = md && md.items.filter(function (x) { return x.id === t.getAttribute('data-id'); })[0];
       if (it) { it.text = text; saveState(); }
+    } else if (act === 'cont-text') {
+      var cs = contentStore();
+      var cid = t.getAttribute('data-id');
+      if (t.getAttribute('data-base') === '1') {
+        if (text) cs.text[cid] = text; else delete cs.text[cid];
+      } else {
+        var cdk = t.getAttribute('data-date');
+        (cs.extra[cdk] || []).forEach(function (x) { if (x.id === cid) x.text = text || '새 콘텐츠'; });
+      }
+      saveState();
     } else if (act === 'area-item-text') {
       var aid = t.getAttribute('data-area'), id = t.getAttribute('data-id');
       var st = areaState(aid, view.year);
@@ -2625,6 +2952,7 @@
     if (e.key !== 'Enter') return;
     if (e.target.id === 'monthAdd') { e.preventDefault(); addMonthItem(); return; }
     if (e.target.id === 'dayAdd') { e.preventDefault(); addTask(); return; }
+    if (e.target.id === 'contAdd') { e.preventDefault(); addContentItem(dateKey(view.day)); return; }
     if (e.target.getAttribute && e.target.getAttribute('contenteditable') === 'true') {
       e.preventDefault();
       e.target.blur();
